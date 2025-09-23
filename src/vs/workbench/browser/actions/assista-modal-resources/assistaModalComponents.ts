@@ -3,6 +3,13 @@
 
 // import '../assista-components.css';
 
+type PlanOption = {
+  value: string;     // e.g., "silver"
+  label: string;     // e.g., "Silver"
+  color: "silver" | "gold" | "platinum" | "rosegold";
+  checked?: boolean; // optional, for default selection
+};
+
 export class AssistaComponents {
   /**
    * Creates a styled SVG container with an image for use in modals.
@@ -66,6 +73,10 @@ export class AssistaComponents {
       field.id = id;
       if (required) field.required = true;
       field.style.width = '100%';
+      // Add explicit tabindex for proper focus management
+      field.tabIndex = 0;
+      field.style.pointerEvents = 'auto';
+      field.style.cursor = 'text';
       if (value) {
         field.value = value;
         floatingLabelDiv.classList.add('has-value');
@@ -76,6 +87,10 @@ export class AssistaComponents {
       field = document.createElement('select');
       field.id = id;
       if (required) field.required = true;
+      // Add explicit tabindex for proper focus management
+      field.tabIndex = 0;
+      field.style.pointerEvents = 'auto';
+      field.style.cursor = 'pointer';
       // Add placeholder option
       const placeholderOption = document.createElement('option');
       placeholderOption.value = '';
@@ -106,8 +121,13 @@ export class AssistaComponents {
     floatingLabelDiv.appendChild(field);
     floatingLabelDiv.appendChild(labelEl);
 
-    // Floating label effect
+    // Floating label effect with enhanced focus handling
+    field.addEventListener('focus', () => {
+      floatingLabelDiv.classList.add('focused');
+    });
+
     field.addEventListener('blur', () => {
+      floatingLabelDiv.classList.remove('focused');
       if (field instanceof HTMLInputElement) {
         if (field.value) {
           floatingLabelDiv.classList.add('has-value');
@@ -123,6 +143,36 @@ export class AssistaComponents {
       }
     });
 
+    // Add input event listener for real-time value updates
+    field.addEventListener('input', () => {
+      if (field instanceof HTMLInputElement) {
+        if (field.value) {
+          floatingLabelDiv.classList.add('has-value');
+        } else {
+          floatingLabelDiv.classList.remove('has-value');
+        }
+      } else if (field instanceof HTMLSelectElement) {
+        if (field.value) {
+          floatingLabelDiv.classList.add('has-value');
+        } else {
+          floatingLabelDiv.classList.remove('has-value');
+        }
+      }
+    });
+
+    // Add click handler to ensure focus works in debug environments
+    field.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!field.matches(':focus')) {
+        field.focus();
+      }
+    });
+
+    // Add mousedown handler to prevent event conflicts
+    field.addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+    });
+
     return floatingLabelDiv;
   }
 
@@ -132,6 +182,7 @@ export class AssistaComponents {
    */
   static createBrowseButton(onClick: (ev: MouseEvent) => void): HTMLButtonElement {
     const selectBtn = document.createElement('button');
+    selectBtn.type = 'button';
     selectBtn.className = 'browse-btn';
     selectBtn.textContent = '';
     const codicon = document.createElement('span');
@@ -302,15 +353,15 @@ export class AssistaComponents {
   /**
    * Creates a subtitle with typing animation effect.
    * @param text The text to animate
+   * @param cursorSize Optional cursor font size (default: '0.98rem')
    * @param className Optional CSS class name (default: 'assista-subtitle')
    * @param cursorColor Optional cursor color (default: '#b7b7b7')
-   * @param cursorSize Optional cursor font size (default: '0.98rem')
    */
   static createTypingSubtitle(
     text: string,
+    cursorSize: string = '0.98rem',
     className: string = 'assista-subtitle',
     cursorColor: string = '#b7b7b7',
-    cursorSize: string = '0.98rem'
   ): HTMLSpanElement {
     // Ensure cursor blink CSS is injected
     this.ensureCursorBlinkStyle();
@@ -458,4 +509,125 @@ export class AssistaComponents {
 
     return warningDiv;
   }
+
+  static createGlassRadioGroup(plans: PlanOption[]): HTMLDivElement {
+    // Mapping for glider styles based on color
+    const gliderStyles: Record<string, { gradient: string; shadow: string }> = {
+      silver: {
+        gradient: "linear-gradient(135deg, #c0c0c055, #e0e0e0)",
+        shadow: "0 0 18px rgba(192,192,192,0.5), 0 0 10px rgba(255,255,255,0.4) inset",
+      },
+      gold: {
+        gradient: "linear-gradient(135deg, #ffd70055, #ffcc00)",
+        shadow: "0 0 18px rgba(255,215,0,0.5), 0 0 10px rgba(255,235,150,0.4) inset",
+      },
+      platinum: {
+        gradient: "linear-gradient(135deg, #d0e7ff55, #a0d8ff)",
+        shadow: "0 0 18px rgba(160,216,255,0.5), 0 0 10px rgba(200,240,255,0.4) inset",
+      },
+      rosegold: {
+        gradient: "linear-gradient(135deg, #bc848755, #bc8487)",
+        shadow: "0 0 18px rgba(188,132,135,0.5), 0 0 10px rgba(188,132,135,0.4) inset",
+      },
+    };
+
+    const container = document.createElement("div");
+    container.className = "assista-glider-selection-radio-group";
+
+    // Key fixes for responsive behavior
+    container.style.display = "flex";
+    container.style.width = "100%";
+    container.style.maxWidth = "100%"; // Prevent overflow
+    container.style.minWidth = "0"; // Allow shrinking below content size
+    container.style.flexWrap = "nowrap";
+    container.style.position = "relative";
+    container.style.borderRadius = "1rem";
+    container.style.overflow = "hidden";
+    container.style.backdropFilter = "blur(12px)";
+    container.style.background = "rgba(255,255,255,0.06)";
+    container.style.boxShadow =
+      "inset 1px 1px 4px rgba(255,255,255,0.2), inset -1px -1px 6px rgba(0,0,0,0.3), 0 4px 12px rgba(0,0,0,0.15)";
+
+    const glider = document.createElement("div");
+    glider.className = "assista-glider-selection-glider";
+    glider.style.position = "absolute";
+    glider.style.top = "0";
+    glider.style.bottom = "0";
+    glider.style.width = `calc(100% / ${plans.length})`;
+    glider.style.borderRadius = "1rem";
+    glider.style.zIndex = "1";
+    glider.style.transition =
+      "transform 0.5s cubic-bezier(0.37, 1.95, 0.66, 0.56), background 0.4s ease-in-out, box-shadow 0.4s ease-in-out";
+
+    plans.forEach((plan, index) => {
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "plan";
+      input.value = plan.value;
+      input.id = `assista-glider-selection-${plan.value}`;
+      input.style.display = "none"; // Ensure inputs are hidden
+      if (index === 0) input.checked = true;
+
+      const label = document.createElement("label");
+      label.htmlFor = input.id;
+      label.textContent = plan.label;
+
+      // Key fixes for label responsiveness
+      label.style.display = "flex";
+      label.style.alignItems = "center";
+      label.style.justifyContent = "center";
+      label.style.minWidth = "0"; // Allow shrinking below content
+      label.style.fontSize = "clamp(12px, 2vw, 14px)"; // Responsive font size
+      label.style.padding = "0.8rem clamp(0.5rem, 2vw, 1.6rem)"; // Responsive padding
+      label.style.cursor = "pointer";
+      label.style.fontWeight = "600";
+      label.style.letterSpacing = "0.3px";
+      label.style.position = "relative";
+      label.style.zIndex = "2";
+      label.style.flex = "1 1 0"; // Equal flex basis, allow shrinking
+      label.style.transition = "color 0.3s ease-in-out";
+      label.style.whiteSpace = "nowrap"; // Prevent text wrapping
+      label.style.overflow = "hidden"; // Hide overflow
+      label.style.textOverflow = "ellipsis"; // Show ellipsis for long text
+      label.style.color = index === 0 ? "#fff" : "#e5e5e5";
+
+      // Update hover events to handle initial state correctly
+      label.addEventListener("mouseenter", () => {
+        label.style.color = "#fff";
+      });
+
+      label.addEventListener("mouseleave", () => {
+        label.style.color = input.checked ? "#fff" : "#e5e5e5";
+      });
+
+      container.appendChild(input);
+      container.appendChild(label);
+
+      // Move glider when checked
+      input.addEventListener("change", () => {
+        if (input.checked) {
+          glider.style.transform = `translateX(${index * 100}%)`;
+          const style = gliderStyles[plan.color];
+          glider.style.background = style.gradient;
+          glider.style.boxShadow = style.shadow;
+
+          // Update all label colors
+          const allLabels = container.querySelectorAll('label');
+          allLabels.forEach((lbl, idx) => {
+            const labelElement = lbl as HTMLLabelElement;
+            labelElement.style.color = idx === index ? "#fff" : "#e5e5e5";
+          });
+        }
+      });
+    });
+
+    // Initialize glider to first plan
+    const firstStyle = gliderStyles[plans[0].color];
+    glider.style.background = firstStyle.gradient;
+    glider.style.boxShadow = firstStyle.shadow;
+
+    container.appendChild(glider);
+    return container;
+  }
+
 }

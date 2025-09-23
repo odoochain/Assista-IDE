@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Settings Sidebar</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@vscode/codicons/dist/codicon.css">
+    <link rel="stylesheet" href="styles/main.css">
+</head>
+
+<body>
+    <div class="container">
+        <div
+            style="padding: 0 24px; font-size: 1.25rem; font-weight: bold; color: var(--foreground); height: 48px; display: flex; align-items: center; border-bottom: 1px solid var(--border);">
+            Settings</div>
+        <div style="display: flex; flex: 1; min-height: 0;">
+            <div class="sidebar">
+                <button id="confBtn" title="Create Odoo Conf File" onclick="showContent('conf', this)">
+                    <span class="codicon codicon-settings"></span>
+                </button>
+                <button id="debuggerBtn" class="active" title="Configure Debugger"
+                    onclick="showContent('debugger', this)">
+                    <span class="codicon codicon-debug"></span>
+                </button>
+                <button id="pullBtn" title="Pull Odoo Source Code" onclick="showContent('pull', this)">
+                    <span class="codicon codicon-cloud-download"></span>
+                </button>
+                <button id="venvOnlyBtn" title="Virtual Environment Only Setup" onclick="showContent('venvOnly', this)">
+                    <span class="codicon codicon-package"></span>
+                </button>
+            </div>
+            <div class="content" id="content-area">
+                <!-- Content area will be filled by JS -->
+            </div>
+        </div>
+    </div>
+
+    <script src="scripts/utils.js"></script>
+    <script src="scripts/debugger.js"></script>
+    <script src="scripts/pull.js"></script>
+    <script src="scripts/conf.js"></script>
+    <script src="scripts/venv-only.js"></script>
+    <script src="scripts/main.js"></script>
+</body>
+
+</html>

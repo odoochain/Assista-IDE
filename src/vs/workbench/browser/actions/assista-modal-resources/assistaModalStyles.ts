@@ -251,16 +251,21 @@ export class AssistaModalStyles {
   border: 1px solid #393a40;
   box-shadow: none !important;
   outline: none !important;
-  transition: border 0.13s;
+  transition: border 0.13s, z-index 0.13s;
   min-height: 23px;
   line-height: 1;
   font-size: 0.92rem !important;
   border-radius: 4px;
   padding: 0.5rem 0.7rem;
+  pointer-events: auto !important;
+  position: relative !important;
+  cursor: text !important;
 }
 .assista-welcome-step input[type="text"]:focus,
 .assista-welcome-step select:focus {
-  border: 1.5px solid #2196f3;
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
 }
 .assista-welcome-step input[type="text"]::placeholder {
   font-size: 0.92rem !important;
@@ -519,7 +524,60 @@ export class AssistaModalStyles {
 }
 .assista-modal-overlay .codicon {
   font-family: codicon !important;
-}`;
+}
+/* Debug environment compatibility styles */
+.assista-welcome-step input[type="text"] {
+  -webkit-user-select: text !important;
+  -moz-user-select: text !important;
+  -ms-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+}
+.assista-welcome-step select {
+  cursor: pointer !important;
+  -webkit-user-select: none !important;
+  -moz-user-select: none !important;
+  -ms-user-select: none !important;
+  user-select: none !important;
+}
+/* Ensure inputs are always clickable in debug builds */
+.assista-welcome-step .floating-label input[type="text"],
+.assista-welcome-step .floating-label select {
+  pointer-events: auto !important;
+}
+/* Force focus capability in all environments */
+.assista-welcome-step input:not([disabled]),
+.assista-welcome-step select:not([disabled]) {
+  pointer-events: auto !important;
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+.assista-welcome-step select:not([disabled]) {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+/* Remove all possible focus outlines and visual artifacts */
+.assista-welcome-step input:focus,
+.assista-welcome-step select:focus,
+.assista-welcome-step input:focus-visible,
+.assista-welcome-step select:focus-visible {
+  outline: none !important;
+  outline-offset: 0 !important;
+  outline-width: 0 !important;
+  outline-color: transparent !important;
+  box-shadow: none !important;
+  border: 0 !important;
+}
+/* Remove webkit/browser specific focus rings */
+.assista-welcome-step input::-moz-focus-inner,
+.assista-welcome-step select::-moz-focus-inner {
+  border: 0 !important;
+  outline: none !important;
+}
+.assista-welcome-step input::-webkit-focus-ring-color,
+.assista-welcome-step select::-webkit-focus-ring-color {
+  outline: none !important;
+}`
 
   static assistaGradientStyles = `
 .assista-animated-gradient {
@@ -549,6 +607,115 @@ export class AssistaModalStyles {
 @keyframes assista-gradient-move {
   0% { background-position: -100% 0; }
   100% { background-position: 100% 0; }
+}
+.assista-glider-selection-radio-group {
+  --bg: rgba(255, 255, 255, 0.06);
+  --text: #e5e5e5;
+
+  display: flex;
+  position: relative;
+  background: var(--bg);
+  border-radius: 1rem;
+  backdrop-filter: blur(12px);
+  box-shadow:
+    inset 1px 1px 4px rgba(255, 255, 255, 0.2),
+    inset -1px -1px 6px rgba(0, 0, 0, 0.3),
+    0 4px 12px rgba(0, 0, 0, 0.15);
+  overflow: hidden;
+  width: 100%;
+  max-width: 100%; /* Prevent container from overflowing */
+  min-width: 0; /* Allow container to shrink below content size */
+  flex-wrap: nowrap; /* Prevent items from wrapping */
+}
+
+.assista-glider-selection-radio-group input {
+  display: none;
+}
+
+.assista-glider-selection-radio-group label {
+  flex: 1 1 0; /* Equal flex basis, allow growing and shrinking */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0; /* Allow labels to shrink below content size */
+  font-size: clamp(12px, 2vw, 14px); /* Responsive font size */
+  padding: 0.8rem clamp(0.5rem, 2vw, 1.6rem); /* Responsive padding */
+  cursor: pointer;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  color: var(--text);
+  position: relative;
+  z-index: 2;
+  transition: color 0.3s ease-in-out;
+  white-space: nowrap; /* Prevent text wrapping */
+  overflow: hidden; /* Hide overflow */
+  text-overflow: ellipsis; /* Show ellipsis for long text */
+}
+
+.assista-glider-selection-radio-group label:hover {
+  color: white;
+}
+
+.assista-glider-selection-radio-group input:checked + label {
+  color: #fff;
+}
+
+.assista-glider-selection-glider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: calc(100% / var(--plan-count, 3)); /* Use CSS custom property for dynamic width */
+  border-radius: 1rem;
+  z-index: 1;
+  transition:
+    transform 0.5s cubic-bezier(0.37, 1.95, 0.66, 0.56),
+    background 0.4s ease-in-out,
+    box-shadow 0.4s ease-in-out;
+}
+
+/* Media query for very small screens */
+@media (max-width: 480px) {
+  .assista-glider-selection-radio-group {
+    font-size: 12px;
+  }
+
+  .assista-glider-selection-radio-group label {
+    padding: 0.6rem 0.8rem;
+    font-size: 12px;
+  }
+}
+
+/* Specific plan styles */
+#assista-glider-selection-silver:checked ~ .assista-glider-selection-glider {
+  transform: translateX(0%);
+  background: linear-gradient(135deg, #c0c0c055, #e0e0e0);
+  box-shadow:
+    0 0 18px rgba(192, 192, 192, 0.5),
+    0 0 10px rgba(255, 255, 255, 0.4) inset;
+}
+
+#assista-glider-selection-gold:checked ~ .assista-glider-selection-glider {
+  transform: translateX(100%);
+  background: linear-gradient(135deg, #ffd70055, #ffcc00);
+  box-shadow:
+    0 0 18px rgba(255, 215, 0, 0.5),
+    0 0 10px rgba(255, 235, 150, 0.4) inset;
+}
+
+#assista-glider-selection-platinum:checked ~ .assista-glider-selection-glider {
+  transform: translateX(200%);
+  background: linear-gradient(135deg, #d0e7ff55, #a0d8ff);
+  box-shadow:
+    0 0 18px rgba(160, 216, 255, 0.5),
+    0 0 10px rgba(200, 240, 255, 0.4) inset;
+}
+
+#assista-glider-selection-rosegold:checked ~ .assista-glider-selection-glider {
+  transform: translateX(300%);
+  background: linear-gradient(135deg, #bc848755, #bc8487);
+  box-shadow:
+    0 0 18px rgba(188, 132, 135, 0.5),
+    0 0 10px rgba(188, 132, 135, 0.4) inset;
 }
 `;
   static assistaSecondaryButtonStyles = `
@@ -625,6 +792,7 @@ export class AssistaModalStyles {
 }
 .assista-welcome-step .floating-label input:focus ~ label,
 .assista-welcome-step .floating-label.has-value label,
+.assista-welcome-step .floating-label.focused label,
 .assista-welcome-step .floating-label select:focus ~ label {
     top: -5px;
     font-size: 12px;
@@ -641,7 +809,24 @@ export class AssistaModalStyles {
     transition: width 0.3s ease;
 }
 .assista-welcome-step .floating-label:focus-within::after {
-    width: 100%;
+    width: 0% !important;
+    display: none !important;
+}
+
+.assista-span-jump {
+  animation: assista-jump 0.5s ease-in-out forwards;
+}
+
+@keyframes assista-jump {
+  0% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-10px); /* jump height */
+  }
+  100% {
+    transform: translateY(0);
+  }
 }
 `;
 

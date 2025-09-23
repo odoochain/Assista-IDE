@@ -3,10 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
+import * as cp from 'child_process';
+import * as os from 'os';
+import { ipcMain, clipboard } from 'electron';
+import { setupVirtualEnvironment } from './setupVirtualEnvironment.js';
+
+
+
 
 // --- Assista: Utility for cloning with progress ---
 async function cloneWithProgress(
@@ -118,10 +125,148 @@ async function cloneWithProgress(
 	});
 }
 
+validatedIpcMain.handle('vscode:assistaGetGitExists', async () => {
+	const gitCheck = spawnSync('git', ['--version']);
+
+	console.log(`  [Assista] spawnSync result:`);
+	console.log(`  status: ${gitCheck.status}`);
+
+	if (gitCheck.error) {
+		console.log(`[Assista] Git check failed due to error`);
+		return false;
+	}
+
+	if (gitCheck.status !== 0) {
+		console.log(`[Assista] Git process exited with non-zero status`);
+		return false;
+	}
+
+	console.log(`[Assista] Git found: ${gitCheck.stdout.toString().trim()}`);
+	return true;
+});
+
+
+validatedIpcMain.handle('vscode:assistaGetPythonData', async () => {
+	const isWindows = os.platform() === 'win32';
+	const pythonVersions: { path: string; version: string }[] = [];
+
+	const pythonNames = ['python', 'python3', 'python3.8', 'python3.9', 'python3.10', 'python3.11', 'python3.12', 'python3.13'];
+
+	const getPythonVersion = (pythonPath: string) => {
+		try {
+			const versionOutput = cp.execSync(`"${pythonPath}" --version`, { encoding: 'utf8', timeout: 5000 }).trim();
+			const match = versionOutput.match(/Python (\d+\.\d+\.\d+)/);
+			return match ? match[1] : null;
+		} catch {
+			return null;
+		}
+	};
+
+	// Check executables by name
+	for (const name of pythonNames) {
+		try {
+			const pythonPath = isWindows
+				? cp.execSync(`where ${name}`, { encoding: 'utf8', timeout: 5000 }).trim().split('\n')[0]
+				: cp.execSync(`which ${name}`, { encoding: 'utf8', timeout: 5000 }).trim();
+
+			if (pythonPath && fs.existsSync(pythonPath)) {
+				const version = getPythonVersion(pythonPath);
+				if (version && !pythonVersions.some(pv => pv.path === pythonPath)) {
+					pythonVersions.push({ path: pythonPath, version });
+				}
+			}
+		} catch { }
+	}
+
+	// Common paths
+	const homeDir = os.homedir();
+	let commonPaths = [];
+
+	if (isWindows) {
+		const username = os.userInfo().username;
+		const versions = ['38', '39', '310', '311', '312', '313'];
+
+		commonPaths = [
+			...versions.map(v => `C:\\Python${v}\\python.exe`),
+			...versions.map(v => `C:\\Program Files\\Python${v}\\python.exe`),
+			...versions.map(v => `C:\\Users\\${username}\\AppData\\Local\\Programs\\Python\\Python${v}\\python.exe`),
+			`C:\\Users\\${username}\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe`,
+			'C:\\Anaconda3\\python.exe',
+			`C:\\Users\\${username}\\Anaconda3\\python.exe`,
+			'C:\\Miniconda3\\python.exe',
+			`C:\\Users\\${username}\\Miniconda3\\python.exe`
+		];
+	} else {
+		const versions = ['3.8', '3.10', '3.12'];
+		const isMac = os.platform() === 'darwin';
+		const pyenvPaths = [];
+
+		try {
+			const pyenvRoot = path.join(homeDir, '.pyenv', 'versions');
+			if (fs.existsSync(pyenvRoot)) {
+				const dirs = fs.readdirSync(pyenvRoot);
+				for (const dir of dirs) {
+					if (versions.some(v => dir.startsWith(v))) {
+						const candidate = path.join(pyenvRoot, dir, 'bin', 'python');
+						if (fs.existsSync(candidate)) pyenvPaths.push(candidate);
+					}
+				}
+			}
+		} catch { }
+
+		commonPaths = [
+			'/usr/bin/python3',
+			...versions.map(v => `/usr/bin/python${v}`),
+			'/usr/local/bin/python3',
+			...versions.map(v => `/usr/local/bin/python${v}`),
+			...(isMac ? [
+				'/opt/homebrew/bin/python3',
+				'/usr/local/bin/python3',
+				'/opt/homebrew/opt/python@3.11/bin/python3',
+				'/opt/homebrew/opt/python@3.12/bin/python3'
+			] : []),
+			`${homeDir}/anaconda3/bin/python`,
+			`${homeDir}/miniconda3/bin/python`,
+			`${homeDir}/.pyenv/shims/python3`,
+			...pyenvPaths
+		];
+	}
+
+	for (const pythonPath of commonPaths) {
+		if (fs.existsSync(pythonPath)) {
+			const version = getPythonVersion(pythonPath);
+			if (version && !pythonVersions.some(pv => pv.path === pythonPath)) {
+				pythonVersions.push({ path: pythonPath, version });
+			}
+		}
+	}
+
+	// Sort descending by version
+	pythonVersions.sort((a, b) => {
+		const aV = a.version.split('.').map(Number);
+		const bV = b.version.split('.').map(Number);
+		for (let i = 0; i < Math.max(aV.length, bV.length); i++) {
+			const diff = (bV[i] || 0) - (aV[i] || 0);
+			if (diff !== 0) return diff;
+		}
+		return 0;
+	});
+
+	console.log('[Assista] Found Python versions:', pythonVersions);
+	return pythonVersions;
+});
+
+
 // --- Assista: Odoo Source Code Download Handler ---
 validatedIpcMain.handle('vscode:assistaDownloadOdooSource', async (event, { version, targetPath }) => {
 	if (!version || !targetPath) {
 		return { success: false, error: 'Odoo version and path are required.' };
+	}
+
+	const gitCheck = spawnSync('git', ['--version']);
+	if (gitCheck.error || gitCheck.status !== 0) {
+		console.log(`[Assista] Git not found on system`);
+		return { success: false, error: 'Git is not installed or not found in PATH. Please install Git and try again.' };
 	}
 
 	// Check if the user-selected path exists (not joined with version yet)
@@ -238,122 +383,22 @@ validatedIpcMain.handle('vscode:assistaDownloadOdooSource', async (event, { vers
 	}
 });
 
-// --- Assista: Python Version Detection Handler ---
-validatedIpcMain.handle('vscode:checkPythonVersions', async (event) => {
-	console.log(`[Assista] Checking Python versions...`);
-
-	try {
-		const versions: { python?: string; python3?: string } = {};
-
-		// Check for 'python' command
-		try {
-			const pythonResult = await new Promise<string>((resolve, reject) => {
-				const pythonProcess = spawn('python', ['--version'], {
-					stdio: ['ignore', 'pipe', 'pipe']
-				});
-
-				let stdout = '';
-				let stderr = '';
-
-				pythonProcess.stdout.on('data', (data) => {
-					stdout += data.toString();
-				});
-
-				pythonProcess.stderr.on('data', (data) => {
-					stderr += data.toString();
-				});
-
-				pythonProcess.on('close', (code) => {
-					if (code === 0) {
-						// Python version is usually output to stderr
-						const output = stderr.trim() || stdout.trim();
-						const versionMatch = output.match(/Python (\d+\.\d+\.\d+)/);
-						if (versionMatch) {
-							resolve(versionMatch[1]);
-						} else {
-							reject(new Error('Could not parse Python version'));
-						}
-					} else {
-						reject(new Error(`Python command failed with code ${code}`));
-					}
-				});
-
-				pythonProcess.on('error', (error) => {
-					reject(error);
-				});
-			});
-
-			versions.python = pythonResult;
-			console.log(`[Assista] Found Python version: ${pythonResult}`);
-		} catch (error) {
-			console.log(`[Assista] Python command not found or failed: ${error}`);
-		}
-
-		// Check for 'python3' command
-		try {
-			const python3Result = await new Promise<string>((resolve, reject) => {
-				const python3Process = spawn('python3', ['--version'], {
-					stdio: ['ignore', 'pipe', 'pipe']
-				});
-
-				let stdout = '';
-				let stderr = '';
-
-				python3Process.stdout.on('data', (data) => {
-					stdout += data.toString();
-				});
-
-				python3Process.stderr.on('data', (data) => {
-					stderr += data.toString();
-				});
-
-				python3Process.on('close', (code) => {
-					if (code === 0) {
-						// Python version is usually output to stderr
-						const output = stderr.trim() || stdout.trim();
-						const versionMatch = output.match(/Python (\d+\.\d+\.\d+)/);
-						if (versionMatch) {
-							resolve(versionMatch[1]);
-						} else {
-							reject(new Error('Could not parse Python3 version'));
-						}
-					} else {
-						reject(new Error(`Python3 command failed with code ${code}`));
-					}
-				});
-
-				python3Process.on('error', (error) => {
-					reject(error);
-				});
-			});
-
-			versions.python3 = python3Result;
-			console.log(`[Assista] Found Python3 version: ${python3Result}`);
-		} catch (error) {
-			console.log(`[Assista] Python3 command not found or failed: ${error}`);
-		}
-
-		console.log(`[Assista] Python versions check completed:`, versions);
-		return { success: true, versions };
-
-	} catch (error) {
-		console.log(`[Assista] Error checking Python versions: ${error}`);
-		return { success: false, error: error.toString() };
-	}
-});
-
 // --- Assista: Venv Installation Handler ---
-validatedIpcMain.handle('vscode:assistaInstallVenv', async (event, { odooVersion, pythonVersion, projectPath }) => {
+validatedIpcMain.handle('vscode:assistaInstallVenv', async (event, { odooVersion, pythonVersion, projectPath, hostOS }) => {
 	console.log(`[Assista] Install venv IPC call received`);
 	console.log(`[Assista] Odoo version: ${odooVersion}`);
 	console.log(`[Assista] Python version: ${pythonVersion}`);
 	console.log(`[Assista] Project path: ${projectPath}`);
 
 	let branch = '';
-	if (odooVersion && pythonVersion) {
-		branch = `${odooVersion}-py${pythonVersion}`;
-	} else if (odooVersion) {
-		branch = '14-16';
+	if (hostOS === 'linux') {
+		branch = ["18.0", "17.0"].includes(odooVersion) ? `${odooVersion}-py${pythonVersion}` : '14-16-py3.8'
+	}
+	else if (hostOS == 'mac') {
+		branch = pythonVersion === "3.10" ? '14-18-py3.10-macos' : '15-18-py3.12-macos'
+	}
+	else {
+		branch = pythonVersion === "3.10" ? '14-18-py3.10-windows' : '18.0-py3.12-windows'
 	}
 
 	const repoUrl = 'https://github.com/CybrosysAssista/Odoo-venv.git';
@@ -367,7 +412,7 @@ validatedIpcMain.handle('vscode:assistaInstallVenv', async (event, { odooVersion
 
 	console.log(`[Assista] Cloning branch ${branch} into temp directory: ${tempDir}`);
 	const gitCloneCmd = `git clone --branch ${branch} ${repoUrl} "${tempDir}"`;
-	console.log(`[Assista] Git clone command for venv: ${gitCloneCmd}`);
+	console.log(`⚠️[Assista] Git clone command for venv: ${gitCloneCmd}`);
 
 	try {
 		// Use the new utility for progress with built-in timeout (2 minutes)
@@ -430,3 +475,53 @@ validatedIpcMain.handle('vscode:assistaInstallVenv', async (event, { odooVersion
 		return { success: false, error: error.toString() };
 	}
 });
+
+
+
+ipcMain.handle(
+	'vscode:assistaVenvInstall',
+	async (
+		_event,
+		folder: string,
+		pythonPath: string,
+		odooVersion: string
+	) => {
+		try {
+			console.log('[Assista] IPC request received for venv install');
+			console.log('[Assista] Params:', { folder, pythonPath, odooVersion });
+
+			const venvPath = await setupVirtualEnvironment(
+				odooVersion,
+				folder,
+				(msg) => {
+					// Progress callback → send to renderer
+					console.log('[Assista][Progress]', msg);
+					_event.sender.send('vscode:assistaVenvInstall:progress', msg);
+				},
+				pythonPath
+			);
+
+			console.log('[Assista] Virtual environment setup complete at', venvPath);
+			return { success: true, venvPath };
+		} catch (error: any) {
+			console.error('[Assista] Virtual environment setup failed', error.message);
+			return { success: false, error: error.message };
+		}
+	}
+);
+
+ipcMain.handle(
+	'vscode:copyCommandToClipboard',
+	async (
+		_event,
+		data: string
+	) => {
+		try {
+			clipboard.writeText(data);
+			return true;
+		} catch (err) {
+			console.error('Clipboard write failed in main process:', err);
+			return false;
+		}
+	}
+);

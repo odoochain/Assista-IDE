@@ -18,25 +18,30 @@ import { IFileService, ICreateFileOptions } from '../../../platform/files/common
 import { AssistaSvgUtils } from './assista-modal-resources/assistaModalSvgUtils.js';
 import { AssistaComponents } from './assista-modal-resources/assistaModalComponents.js';
 import { AssistaModalStyles } from './assista-modal-resources/assistaModalStyles.js';
-import { isMacintosh } from '../../../base/common/platform.js';
+import { isWindows, isMacintosh } from '../../../base/common/platform.js';
+
+type ProgressUpdate = {
+	mainStep: string;
+	subStep: string;
+	message: string;
+	status?: "in-progress" | "done" | "error";
+	errorReason?: string | null;
+	timestamp?: number;
+};
 
 // @ts-ignore
 declare const window: any;
 
-console.log('[Assista DEBUG] Page refreshed or loaded');
-
-// Add this helper function near the top of the class or file
-function getMinimalErrorMessage(error: any): string {
-	const msg = error?.message || String(error);
-	const lines = msg.split('\n').map((l: string) => l.trim()).filter(Boolean);
-	// Look for a line with 'fatal:' or 'Could not resolve host'
-	const resolveHostLine = lines.find((line: string) => line.toLowerCase().includes('could not resolve host'));
-	if (resolveHostLine) return resolveHostLine;
-	const fatalLine = lines.find((line: string) => line.toLowerCase().includes('fatal:'));
-	if (fatalLine) return fatalLine;
-	// Otherwise, just show the last line or the first line
-	return lines[lines.length - 1] || lines[0] || 'Unknown error';
+// User-scope storage helpers for welcome theme selection
+function setWelcomeThemeSelected(storage: IStorageService | null, value: string) {
+	// StorageScope.APPLICATION + StorageTarget.USER ensures user-scoped persistence
+	storage?.store('assista.welcomethemeselected', value, StorageScope.APPLICATION, StorageTarget.USER);
 }
+function getWelcomeThemeSelected(storage: IStorageService | null): string | null {
+	return storage?.get('assista.welcomethemeselected', StorageScope.APPLICATION) ?? null;
+}
+
+console.log('[Assista DEBUG] Page refreshed or loaded');
 
 // Add this helper function at the top of the class (after getMinimalErrorMessage)
 function addTooltipOnOverflow(input: HTMLInputElement) {
@@ -80,7 +85,10 @@ class AssistaSettingsOverlayService extends Disposable {
 	private storageService: IStorageService | null = null;
 	private pendingFolderUri: any = null; // Store selected folder URI
 	private totalSubsteps: number = 4;
-
+	private odooProjectVersion: string | null = null;
+	private hostOS: 'windows' | 'macos' | 'linux' = isWindows ? 'windows' : isMacintosh ? 'macos' : 'linux';
+	private odooSupportedVersion: string[] = ["19.0", "18.0", "17.0", "16.0", "15.0", "14.0", "13.0", "12.0", "11.0", "10.0", "9.0"]
+	private venvSupportedOdooVersion: string[] = ["19.0", "18.0", "17.0", "16.0", "15.0", "14.0"]
 	private confData: { db_user: string; db_password: string; xmlrpc_port: string; addons_path: string; conf_required: boolean } = {
 		db_user: '',
 		db_password: '',
@@ -89,16 +97,44 @@ class AssistaSettingsOverlayService extends Disposable {
 		conf_required: false
 	};
 
+	private pythonVersionMap = {
+		macos: {
+			'19.0': [], // No macOS branches for 19.0 yet
+			'18.0': ['3.12', '3.10'],
+			'17.0': ['3.12', '3.10'],
+			'16.0': ['3.12', '3.10', '3.8'],
+			'15.0': ['3.12', '3.10', '3.8'],
+			'14.0': ['3.10', '3.8'],
+		},
+		linux: {
+			'19.0': ['3.13', '3.12', '3.10'],
+			'18.0': ['3.12', '3.10'],
+			'17.0': ['3.12', '3.10'],
+			'16.0': ['3.12', '3.10', '3.8'],
+			'15.0': ['3.12', '3.10', '3.8'],
+			'14.0': ['3.10', '3.8'],
+		},
+		windows: {
+			'19.0': [], // No Windows branches for 19.0 yet
+			'18.0': ['3.12', '3.10'],
+			'17.0': ['3.12', '3.10'],
+			'16.0': ['3.12', '3.10', '3.8'],
+			'15.0': ['3.12', '3.10', '3.8'],
+			'14.0': ['3.10', '3.8'],
+		}
+	};
+
 	private debuggerConfig: { pythonPath: string; odooBinPath: string; confPath: string } = { pythonPath: '', odooBinPath: '', confPath: '' };
 	private debugger_required: boolean = false;
 
 
-	private venvInstallData: { odoo_version: string; python_version: string; project_path: string; venv_required: boolean } = {
+	private venvInstallData: { odoo_version: string; python_version: string; python_path: string; venv_required: boolean } = {
 		odoo_version: '',
 		python_version: '',
-		project_path: '',
+		python_path: '',
 		venv_required: false
 	};
+
 	private step3Substep: number = 0; // 0: conf, 1: venv, 2: debugger, 3: all set
 
 	// Theme mapping for the available themes
@@ -107,6 +143,59 @@ class AssistaSettingsOverlayService extends Disposable {
 		'Assista Dark': 'assista-dark-theme',
 		'Assista Midnight': 'assista-midnight',
 	};
+
+	private async getGitExists(): Promise<boolean> {
+		console.warn('[Assista] Checking if Git exists...');
+
+		try {
+			const response = await (window.vscode?.ipcRenderer?.invoke?.('vscode:assistaGetGitExists'));
+
+			console.warn('[Assista] Git check response:', response);
+
+			// Defensive type check
+			if (typeof response === 'boolean') {
+				console.warn(` [Assista] Git exists: ${response}`);
+				return response;
+			} else {
+				console.warn(' [Assista] Invalid Git check response type:', typeof response, response);
+				return false;
+			}
+		} catch (error) {
+			console.warn('[Assista] Error while checking Git:', error);
+			return false;
+		}
+	}
+
+	private getFilteredPythonPaths(
+		availablePython: { path: string; version: string }[]
+	): Record<string, { display: string; version: string }> {
+
+		const result: Record<string, { display: string; version: string }> = {};
+
+		availablePython.forEach(pv => {
+			// Check if this version is supported (match major.minor only)
+			result[pv.path] = {
+				display: `Python${pv.version} (${pv.path})`,
+				version: pv.version
+			};
+		});
+
+		return result;
+	}
+
+	private normalizePythonPaths(
+		pythonDict: Record<string, { display: string; version: string }>
+	): Record<string, string> {
+		const result: Record<string, string> = {};
+
+		Object.entries(pythonDict).forEach(([path, data]) => {
+			result[data.display] = path;
+		});
+
+		return result;
+	}
+
+
 
 	// Debug methods
 	public debugLog(message: string, data?: any): void {
@@ -351,6 +440,10 @@ class AssistaSettingsOverlayService extends Disposable {
 				});
 				await themeService.setColorTheme(themeToApply, 'auto');
 				this.debugLog('Theme applied successfully', { themeLabel: themeToApply.label });
+				// Persist user-scoped welcome theme after successful apply
+				if (this.selectedTheme) {
+					setWelcomeThemeSelected(this.storageService, this.selectedTheme);
+				}
 			} else {
 				this.debugWarn('No exact theme match found, trying fallback');
 				// Fallback to default themes based on the mapping
@@ -367,6 +460,10 @@ class AssistaSettingsOverlayService extends Disposable {
 						});
 						await themeService.setColorTheme(defaultTheme, 'auto');
 						this.debugLog('Fallback theme applied successfully', { themeLabel: defaultTheme.label });
+						// Persist user-scoped welcome theme after successful apply (fallback path)
+						if (this.selectedTheme) {
+							setWelcomeThemeSelected(this.storageService, this.selectedTheme);
+						}
 					} else {
 						this.debugError('No fallback theme found', { themeType, availableThemes: availableThemes.map(t => t.label) });
 					}
@@ -384,9 +481,6 @@ class AssistaSettingsOverlayService extends Disposable {
 	private setOnboardingCompleted() {
 		if (this.storageService) {
 			this.storageService.store('assista.onboardingCompleted', 'true', StorageScope.APPLICATION, StorageTarget.USER);
-			if (this.selectedTheme) {
-				this.storageService.store('assista.selectedTheme', this.selectedTheme, StorageScope.APPLICATION, StorageTarget.USER);
-			}
 			this.debugLog('Onboarding marked as completed');
 			console.log('[Assista] Onboarding marked as completed');
 		}
@@ -509,6 +603,8 @@ class AssistaSettingsOverlayService extends Disposable {
 			const dots = this.createProgressDots(0, 2);
 			modal.appendChild(dots);
 		} else if (this.step === 1) {
+
+			let gitExists = await this.getGitExists();
 			// Step 2: Open Existing Project or Download Odoo Source Code
 
 			// --- Move Back button to top left ---
@@ -537,6 +633,27 @@ class AssistaSettingsOverlayService extends Disposable {
 
 			const subtitle = AssistaComponents.createTypingSubtitle('Or start something fresh');
 			modal.appendChild(subtitle);
+
+			const gitWarningMsg = document.createElement('span');
+			gitWarningMsg.style.display = 'flex';
+			gitWarningMsg.style.alignItems = 'center';
+			gitWarningMsg.style.gap = '4px';
+			gitWarningMsg.style.marginTop = '4px';
+			gitWarningMsg.style.fontFamily = "'Ubuntu Sans', sans-serif";
+
+			// Create codicon element
+			const warningIcon = document.createElement('span');
+			warningIcon.className = 'codicon codicon-warning';
+			warningIcon.style.color = '#FFD700';       // Yellow color
+			warningIcon.style.fontSize = '14px';
+			gitWarningMsg.appendChild(warningIcon);
+
+			// Create text element
+			const warningText = document.createElement('span');
+			warningText.textContent = 'Git not found. Install Git to enable source download and Odoo venv setup.';
+			warningText.style.color = '#888888';
+			warningText.style.fontSize = '14px';
+			gitWarningMsg.appendChild(warningText);
 
 			const btnGroup = document.createElement('div');
 			btnGroup.className = 'assista-btn-group';
@@ -579,8 +696,20 @@ class AssistaSettingsOverlayService extends Disposable {
 			downloadBtn.style.setProperty('font-family', "'Ubuntu Sans', sans-serif", 'important');
 			btnText.style.setProperty('font-family', "'Ubuntu Sans', sans-serif", 'important');
 			downloadBtn.onclick = async (e) => {
+				if (!gitExists) {
+					btnGroup.appendChild(gitWarningMsg);
+					downloadBtn.style.borderColor = '#FFD700'; // Yellow border
+					gitWarningMsg.classList.add('assista-span-jump');
+					setTimeout(() => {
+						gitWarningMsg.classList.remove('assista-span-jump');
+						downloadBtn.style.borderColor = ''; // Reset to default
+					}, 5000); // 5 seconds
+					return;
+				}
+
 				e.stopPropagation();
 				// Hide both buttons
+
 				downloadBtn.style.display = 'none';
 				existingBtn.style.display = 'none';
 				backBtnBottom.style.display = 'none'; // Hide the Skip button when download fields are shown
@@ -611,6 +740,7 @@ class AssistaSettingsOverlayService extends Disposable {
 
 				// Create the version select with floating label
 				const odooVersions = {
+					'Odoo 19': '19.0',
 					'Odoo 18': '18.0',
 					'Odoo 17': '17.0',
 					'Odoo 16': '16.0',
@@ -947,6 +1077,7 @@ class AssistaSettingsOverlayService extends Disposable {
 					try {
 						// Use the Electron IPC bridge exposed as window.vscode.ipcRenderer
 						const result = await (window.vscode?.ipcRenderer?.invoke?.('vscode:assistaDownloadOdooSource', { version, targetPath }));
+
 						if (result && result.success) {
 							console.log(`[Assista Frontend] Download completed successfully!`);
 							console.log(`[Assista Frontend] Folder path: ${result.path}`);
@@ -997,21 +1128,76 @@ class AssistaSettingsOverlayService extends Disposable {
 				btnGroup.appendChild(inputRow);
 			};
 
+
 			btnGroup.appendChild(existingBtn);
 			btnGroup.appendChild(downloadBtn);
+			if (!gitExists) {
+				btnGroup.appendChild(gitWarningMsg); // Only show warning if git is not found
+			}
 			modal.appendChild(btnGroup);
+
 
 			const dots = this.createProgressDots(1, 2);
 			modal.appendChild(dots);
 		} else if (this.step === 2) {
 
-			const stepHandlers: { [key: number]: (modal: HTMLElement) => void } = {
-				0: (modal) => this.renderOdooConfStep(modal),
-				1: (modal) => this.renderVenvInstallStep(modal),
-				2: (modal) => this.renderDebuggerStep(modal),
-				3: (modal) => this.renderThemeStep(modal),
-				4: (modal) => this.renderConfigurationStep(modal),
+			// Assume this is inside an async function
+
+			let gitExists = await this.getGitExists();
+
+			if (this.pendingFolderUri) {
+				const fileService = this.instantiationService?.invokeFunction(accessor => accessor.get(IFileService));
+				if (fileService) {
+					const releaseUri = URI.joinPath(this.pendingFolderUri, 'odoo/release.py');
+					try {
+						const exists = await fileService.exists(releaseUri);
+						if (exists) {
+							const fileContent = await fileService.readFile(releaseUri);
+							const contentStr = fileContent.value.toString();
+
+							const versionInfoRegex = /version_info\s*=\s*\(([^)]*)\)/;
+							const match = contentStr.match(versionInfoRegex);
+							if (match) {
+								const versionInfoTuple = match[1];
+								const elements = versionInfoTuple.split(',').map(s => s.trim());
+								const majorVersion = elements[0].replace(/['"]/g, '');
+								this.odooProjectVersion = this.odooSupportedVersion.includes(majorVersion.concat(".0")) ? majorVersion.concat(".0") : null;
+							}
+						}
+					} catch (err) {
+						this.debugError('Failed to read odoo/release.py or check file existence', err);
+					}
+				}
+			}
+
+			// Now, build stepHandlers AFTER odooProjectVersion is set
+			const steps: { [key: string]: (modal: HTMLElement) => void } = {
+				'odoo-conf': (modal) => this.renderOdooConfStep(modal),
+				'odoo-venv': (modal) => this.renderVenvInstallStep(modal),
+				'odoo-debugger': (modal) => this.renderDebuggerStep(modal),
+				'theme-selection': (modal) => this.renderThemeStep(modal),
+				'final-configuation': (modal) => this.renderConfigurationStepV2(modal)
 			};
+
+			let stepHandlers: { [key: number]: (modal: HTMLElement) => void } = {};
+
+			let idx = 0;
+			for (const [key, value] of Object.entries(steps)) {
+				if (key === 'theme-selection' && getWelcomeThemeSelected(this.storageService)) {
+					continue;
+				} else if (
+					key === 'odoo-venv' &&
+					this.odooProjectVersion &&
+					!this.venvSupportedOdooVersion.includes(this.odooProjectVersion) &&
+					!gitExists
+				) {
+					continue;
+				} else {
+					stepHandlers[idx++] = value;
+				}
+			}
+
+			this.totalSubsteps = Object.keys(stepHandlers).length - 1;
 
 			const handler = stepHandlers[this.step3Substep];
 			if (handler) {
@@ -1020,7 +1206,7 @@ class AssistaSettingsOverlayService extends Disposable {
 		}
 
 		// Add substep progression bar only for step 2 (configuration step)
-		if (this.step === 2 && this.step3Substep < 4) {
+		if (this.step === 2 && this.step3Substep < this.totalSubsteps) {
 			const substepDots = this.createSubstepProgressDots(this.step3Substep, this.totalSubsteps);
 			modal.appendChild(substepDots);
 		}
@@ -1029,7 +1215,7 @@ class AssistaSettingsOverlayService extends Disposable {
 		if (this.step3Substep > 0 && this.step3Substep < this.totalSubsteps - 1) {
 			const skipOdooBtn = AssistaComponents.createSkipButton((e) => {
 				e.preventDefault();
-				this.step3Substep = this.totalSubsteps - 1;
+				this.step3Substep = this.totalSubsteps;
 				this.renderContent(modal);
 			}, 'Skip All');
 			modal.appendChild(skipOdooBtn);
@@ -1069,11 +1255,9 @@ class AssistaSettingsOverlayService extends Disposable {
 
 		// Restore selected theme from storage if available
 		if (this.storageService) {
-			const storedTheme = this.storageService.get('assista.selectedTheme', StorageScope.APPLICATION);
-			if (storedTheme) {
-				this.selectedTheme = storedTheme;
-				this.debugLog('Restored selected theme from storage', { selectedTheme: storedTheme });
-				console.log('[Assista DEBUG] Restored selected theme from storage:', storedTheme);
+			const onboardingCompleted = this.storageService.get('assista.onboardingCompleted', StorageScope.APPLICATION)
+			if (!onboardingCompleted) {
+				this.selectedTheme = "Assista Midnight";
 			}
 		}
 
@@ -1208,10 +1392,15 @@ class AssistaSettingsOverlayService extends Disposable {
 		form.style.margin = '1.2rem 0';
 		form.onsubmit = (e) => { e.preventDefault(); };
 
+		const accessPortName = (this.odooProjectVersion && this.odooProjectVersion === '19.0')
+			? 'HTTP Port'
+			: 'XMLRPC Port';
+
+
 		const fields = [
 			{ key: 'db_user', label: 'Database User', type: 'text', placeholder: 'Database User' },
 			{ key: 'db_password', label: 'Database Password', type: 'text', placeholder: 'Database Password' },
-			{ key: 'xmlrpc_port', label: 'XMLRPC Port', type: 'text', placeholder: 'XMLRPC Port' },
+			{ key: 'xmlrpc_port', label: accessPortName, type: 'text', placeholder: 'XMLRPC Port' },
 			{ key: 'addons_path', label: 'Addons Path (Optional)', type: 'text', placeholder: 'Addons Path (Optional)' }
 		];
 
@@ -1246,7 +1435,8 @@ class AssistaSettingsOverlayService extends Disposable {
 							canSelectFolders: true,
 							canSelectMany: false,
 							title: 'Select Addons Folder',
-							openLabel: 'Select Folder'
+							openLabel: 'Select Folder',
+							defaultUri: this.pendingFolderUri || undefined
 						});
 						if (result && result.length > 0) {
 							input.value = result[0].fsPath || result[0].path || '';
@@ -1319,8 +1509,6 @@ class AssistaSettingsOverlayService extends Disposable {
 			console.error("Asssista inputs", inputs)
 			fields.forEach(field => {
 				const input = inputs[field.key];
-				console.log("Asssista", input)
-				console.error("Asssista", input.parentElement)
 				if (!input.parentElement) return;
 				const floatingLabelDiv = input.parentElement;
 				if (field.key === 'addons_path') {
@@ -1364,18 +1552,67 @@ class AssistaSettingsOverlayService extends Disposable {
 		form.appendChild(btnRow);
 		modal.appendChild(form);
 
+		const links = document.createElement('div');
+		links.style.color = "#d09c9e";
+		links.style.display = 'flex';
+		links.style.gap = '1.5rem';
+		links.style.justifyContent = 'center';
+		links.style.marginTop = '2rem';
+
+		const dbSetupInfo = document.createElement('a');
+		dbSetupInfo.href = '#';
+		dbSetupInfo.style.color = '#d09c9e';
+		dbSetupInfo.style.fontWeight = '700';
+		dbSetupInfo.style.fontSize = '0.95rem';
+		dbSetupInfo.textContent = 'Need help with postgres user setup?';
+		dbSetupInfo.onclick = (e) => {
+			e.preventDefault();
+			this.showPostgresUserSetupInstruction(modal);
+		};
+
+		links.appendChild(dbSetupInfo);
+		modal.appendChild(links);
+
 		// Add Skip Odoo button to bottom right
 		const skipOdooBtn = AssistaComponents.createSkipButton((e) => {
 			e.preventDefault();
-			this.step3Substep = this.totalSubsteps - 1;
+			this.step3Substep = this.totalSubsteps;
 			this.renderContent(modal);
 		}, 'Skip All');
 		modal.appendChild(skipOdooBtn);
+
+		// After each input is created in the relevant forms, add this:
+		const allInputs = Array.from(form.querySelectorAll('input, select, textarea')).filter(el => {
+			const input = el as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+			return !input.disabled && input.type !== 'hidden';
+		});
+
+		// Ensure all inputs are properly configured for focus
+		allInputs.forEach((el, idx) => {
+			const input = el as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+			// Ensure tabindex is set
+			if (!input.tabIndex) input.tabIndex = 0;
+			// Ensure pointer events are enabled
+			input.style.pointerEvents = 'auto';
+
+			el.addEventListener('keydown', (e) => {
+				const ke = e as KeyboardEvent;
+				if (ke.key === 'Enter') {
+					ke.preventDefault();
+					if (idx < allInputs.length - 1) {
+						(allInputs[idx + 1] as HTMLElement).focus();
+					} else {
+						// Last input: trigger confirm/submit
+						createBtn.click();
+					}
+				}
+			});
+		});
 	}
 
 	// Place this new method inside the AssistaSettingsOverlayService class, near other render helpers
-	private renderVenvInstallStep(modal: HTMLElement): void {
-		// Add back button to top left
+	private async renderVenvInstallStep(modal: HTMLElement): Promise<void> {
+
 		const backBtn = AssistaComponents.createBackButton((e) => {
 			e.stopPropagation();
 			this.step3Substep--;
@@ -1397,77 +1634,11 @@ class AssistaSettingsOverlayService extends Disposable {
 
 		// Check and display Python versions
 		const pythonVersionsDiv = AssistaComponents.createWarningDiv(
-			'Checking Python versions...',
+			'``',
 			'',
 			''
 		);
-
-		// Function to check Python versions
-		const checkPythonVersions = async () => {
-			try {
-				// Use the Electron IPC bridge to check Python versions
-				const result = await (window.vscode?.ipcRenderer?.invoke?.('vscode:checkPythonVersions'));
-				if (result && result.success) {
-					const pythonInfo = result.versions;
-					let pythonText = 'Default Python versions: ';
-
-					// Collect all versions and display them cleanly
-					const versions = [];
-					if (pythonInfo.python) {
-						versions.push(`Python ${pythonInfo.python}`);
-					}
-					if (pythonInfo.python3) {
-						versions.push(`Python ${pythonInfo.python3}`);
-					}
-
-					if (versions.length > 0) {
-						pythonText += versions.join(', ');
-					} else {
-						pythonText = 'No Python versions found. Please install Python 3.10 or 3.12.';
-					}
-
-					// Update the warning div content
-					while (pythonVersionsDiv.firstChild) {
-						pythonVersionsDiv.removeChild(pythonVersionsDiv.firstChild);
-					}
-					const warningIcon = document.createElement('span');
-					warningIcon.textContent = 'Info:';
-					warningIcon.style.fontWeight = '600';
-					const warningTextSpan = document.createElement('span');
-					warningTextSpan.textContent = ` ${pythonText}`;
-					pythonVersionsDiv.appendChild(warningIcon);
-					pythonVersionsDiv.appendChild(warningTextSpan);
-				} else {
-					// Update the warning div content
-					while (pythonVersionsDiv.firstChild) {
-						pythonVersionsDiv.removeChild(pythonVersionsDiv.firstChild);
-					}
-					const warningIcon = document.createElement('span');
-					warningIcon.textContent = 'Warning:';
-					warningIcon.style.fontWeight = '600';
-					const warningTextSpan = document.createElement('span');
-					warningTextSpan.textContent = ' Unable to detect Python versions. Please ensure Python is installed.';
-					pythonVersionsDiv.appendChild(warningIcon);
-					pythonVersionsDiv.appendChild(warningTextSpan);
-				}
-			} catch (error) {
-				// Update the warning div content
-				while (pythonVersionsDiv.firstChild) {
-					pythonVersionsDiv.removeChild(pythonVersionsDiv.firstChild);
-				}
-				const warningIcon = document.createElement('span');
-				warningIcon.textContent = 'Error:';
-				warningIcon.style.fontWeight = '600';
-				const warningTextSpan = document.createElement('span');
-				warningTextSpan.textContent = ' Error checking Python versions. Please ensure Python is installed.';
-				pythonVersionsDiv.appendChild(warningIcon);
-				pythonVersionsDiv.appendChild(warningTextSpan);
-				this.debugError('Failed to check Python versions', error);
-			}
-		};
-
-		// Check Python versions and display
-		checkPythonVersions();
+		pythonVersionsDiv.style.display = 'none';
 		modal.appendChild(pythonVersionsDiv);
 
 		const form = document.createElement('form');
@@ -1482,57 +1653,154 @@ class AssistaSettingsOverlayService extends Disposable {
 		const odooVersionRow = document.createElement('div');
 		odooVersionRow.style.width = '350px';
 		const odooVersions = {
+			'Odoo 19': '19.0',
 			'Odoo 18': '18.0',
 			'Odoo 17': '17.0',
 			'Odoo 16': '16.0',
 			'Odoo 15': '15.0',
 			'Odoo 14': '14.0',
 		};
+		const odooVersion = this.venvInstallData.odoo_version ? this.venvInstallData.odoo_version
+			: (this.odooProjectVersion && Object.values(odooVersions).includes(this.odooProjectVersion))
+				? this.odooProjectVersion
+				: '';
+
 		const versionFloatingLabelDiv = AssistaComponents.createFloatingLabelField({
 			type: 'select',
 			id: 'assista-odoo-version-select',
 			label: 'Odoo Version',
 			options: odooVersions,
 			required: true,
-			value: this.venvInstallData.odoo_version || ''
+			value: odooVersion
 		});
 		const odooVersionSelect = versionFloatingLabelDiv.querySelector('select')!;
 		odooVersionRow.appendChild(versionFloatingLabelDiv);
 		form.appendChild(odooVersionRow);
 
+		const response = await (window.vscode?.ipcRenderer?.invoke?.('vscode:assistaGetPythonData'));
+
+		let supportVersion: Record<string, string> = {
+			"Required Python not found": "N/A"
+		};
+
+		let pythonData: Record<string, { display: string; version: string }> = {}
+
+		if (odooVersionSelect.value && response) {
+			pythonData = this.getFilteredPythonPaths(response)
+			supportVersion = this.normalizePythonPaths(pythonData)
+		}
+
+
+
 		// Python version select (only for 17.0 or 18.0)
 		const pythonVersionRow = document.createElement('div');
 		pythonVersionRow.style.width = '350px';
-		const pythonOptions = {
-			'Python 3.10': '3.10',
-			'Python 3.12': '3.12'
-		};
 		const pythonFloatingLabelDiv = AssistaComponents.createFloatingLabelField({
 			type: 'select',
 			id: 'assista-python-version-select',
-			label: 'Python Version',
-			options: pythonOptions,
+			label: 'Base Python',
+			options: supportVersion,
 			required: true,
-			value: this.venvInstallData.python_version ? this.venvInstallData.python_version : ''
+			value: this.venvInstallData.python_path ? this.venvInstallData.python_path : ''
 		});
+
 		const pythonVersionSelect = pythonFloatingLabelDiv.querySelector('select')!;
 		pythonVersionRow.appendChild(pythonFloatingLabelDiv);
 		form.appendChild(pythonVersionRow);
 
 		// Only show if Odoo version is 17.0 or 18.0
-		if (this.venvInstallData.odoo_version === '17.0' || this.venvInstallData.odoo_version === '18.0') {
-			pythonVersionRow.style.display = '';
-		} else {
-			pythonVersionRow.style.display = 'none';
+
+		if (odooVersionSelect.value && pythonVersionSelect.value) {
+			const odooSupportedPython = this.getPythonVersion(odooVersionSelect.value as '18.0' | '17.0' | '16.0' | '15.0' | '14.0')
+			let recommendedversion = Object.values(odooSupportedPython).some((v) =>
+				pythonData[pythonVersionSelect.value].version.startsWith(v)
+			);
+
+			if (!recommendedversion) {
+				let versions = Object.values(odooSupportedPython)
+					.map(ver => `Python ${ver}`)
+					.join(", ")
+					.replace(/, ([^,]*)$/, ", or $1"); // turn last comma into ", or"
+
+				let warningMessage = `Use ${versions} for Odoo ${odooVersionSelect.value.split('.')[0]}`;
+
+				pythonVersionsDiv.textContent = warningMessage
+
+				pythonVersionsDiv.style.display = '';
+			}
 		}
+
 		form.appendChild(pythonVersionRow);
 
 		// Update python version select visibility on Odoo version change
 		odooVersionSelect.addEventListener('change', () => {
-			if (odooVersionSelect.value === '17.0' || odooVersionSelect.value === '18.0') {
-				pythonVersionRow.style.display = '';
+			pythonVersionsDiv.style.display = 'none';
+			if (odooVersionSelect.value) {
+				pythonVersionSelect.replaceChildren();
+				if (odooVersionSelect.value && response) {
+					pythonData = this.getFilteredPythonPaths(response)
+					supportVersion = this.normalizePythonPaths(pythonData)
+					if (Object.keys(supportVersion).length < 1) {
+						supportVersion = { "Python not found": "N/A" };
+					}
+				}
+				Object.entries(supportVersion).forEach(([label, val]) => {
+					const option = document.createElement('option');
+					option.value = val;
+					option.textContent = label;
+					pythonVersionSelect.appendChild(option);
+				});
+				if (pythonVersionSelect.value) {
+					pythonFloatingLabelDiv.classList.add('has-value');
+					if (odooVersionSelect.value) {
+						pythonFloatingLabelDiv.classList.add('has-value');
+						const odooSupportedPython = this.getPythonVersion(odooVersionSelect.value as '18.0' | '17.0' | '16.0' | '15.0' | '14.0')
+						let recommendedversion = Object.values(odooSupportedPython).some((v) =>
+							pythonData[pythonVersionSelect.value].version.startsWith(v)
+						);
+
+						if (!recommendedversion) {
+							let versions = Object.values(odooSupportedPython)
+								.map(ver => `Python ${ver}`)
+								.join(", ")
+								.replace(/, ([^,]*)$/, ", or $1"); // turn last comma into ", or"
+
+							let warningMessage = `Use ${versions} for Odoo ${odooVersionSelect.value.split('.')[0]}`;
+
+							pythonVersionsDiv.textContent = warningMessage
+
+							pythonVersionsDiv.style.display = '';
+						}
+					}
+				}
 			} else {
-				pythonVersionRow.style.display = 'none';
+				pythonVersionSelect.replaceChildren();
+			}
+		});
+
+		pythonVersionSelect.addEventListener('change', () => {
+			pythonVersionsDiv.style.display = 'none';
+			if (pythonVersionSelect.value) {
+				if (odooVersionSelect.value) {
+					pythonFloatingLabelDiv.classList.add('has-value');
+					const odooSupportedPython = this.getPythonVersion(odooVersionSelect.value as '18.0' | '17.0' | '16.0' | '15.0' | '14.0')
+					let recommendedversion = Object.values(odooSupportedPython).some((v) =>
+						pythonData[pythonVersionSelect.value].version.startsWith(v)
+					);
+
+					if (!recommendedversion) {
+						let versions = Object.values(odooSupportedPython)
+							.map(ver => `Python ${ver}`)
+							.join(", ")
+							.replace(/, ([^,]*)$/, ", or $1"); // turn last comma into ", or"
+
+						let warningMessage = `Use ${versions} for Odoo ${odooVersionSelect.value.split('.')[0]}`;
+
+						pythonVersionsDiv.textContent = warningMessage
+
+						pythonVersionsDiv.style.display = '';
+					}
+				}
 			}
 		});
 
@@ -1557,13 +1825,13 @@ class AssistaSettingsOverlayService extends Disposable {
 			// Clear venvInstallData values and set venv_required to false
 			this.venvInstallData.odoo_version = '';
 			this.venvInstallData.python_version = '';
-			this.venvInstallData.project_path = '';
+			this.venvInstallData.python_path = '';
 			this.venvInstallData.venv_required = false;
 			this.step3Substep++;
 			this.renderContent(modal);
 		});
 
-		const installBtn = AssistaComponents.createPrimaryButton((e) => {
+		const installBtn = AssistaComponents.createPrimaryButton(async (e) => {
 			e.preventDefault();
 			clearError();
 			let valid = true;
@@ -1573,7 +1841,7 @@ class AssistaSettingsOverlayService extends Disposable {
 			} else {
 				versionFloatingLabelDiv.classList.remove('assista-input-underline-error');
 			}
-			if ((odooVersionSelect.value === '17.0' || odooVersionSelect.value === '18.0') && !pythonVersionSelect.value) {
+			if (!pythonVersionSelect.value || pythonVersionSelect.value == "N/A") {
 				pythonFloatingLabelDiv.classList.add('assista-input-underline-error');
 				valid = false;
 			} else {
@@ -1586,10 +1854,12 @@ class AssistaSettingsOverlayService extends Disposable {
 			// Save venvInstallData dictionary
 			this.venvInstallData = {
 				odoo_version: odooVersionSelect.value,
-				python_version: (odooVersionSelect.value === '17.0' || odooVersionSelect.value === '18.0') ? pythonVersionSelect.value : '',
-				project_path: '', // Not used anymore
+				python_version: pythonData[pythonVersionSelect.value]?.version,
+				python_path: pythonVersionSelect.value,
 				venv_required: true
 			};
+			const projectPath = this.pendingFolderUri.fsPath || this.pendingFolderUri.path || '';
+			this.debuggerConfig.pythonPath = `${projectPath}/venv/bin/python${this.venvInstallData.python_version.split(".").slice(0, 2).join(".")}`
 			this.step3Substep++;
 			this.renderContent(modal);
 		});
@@ -1598,14 +1868,64 @@ class AssistaSettingsOverlayService extends Disposable {
 		form.appendChild(btnRow);
 		modal.appendChild(form);
 
+		const links = document.createElement('div');
+		links.style.color = "#d09c9e";
+		links.style.display = 'flex';
+		links.style.gap = '1.5rem';
+		links.style.justifyContent = 'center';
+		links.style.marginTop = '2rem';
+
+		const venvPrerequisite = document.createElement('a');
+		venvPrerequisite.href = '#';
+		venvPrerequisite.style.color = '#d09c9e';
+		venvPrerequisite.style.fontWeight = '700';
+		venvPrerequisite.style.fontSize = '0.95rem';
+		venvPrerequisite.textContent = 'Have you done this prerequisites?';
+		venvPrerequisite.onclick = (e) => {
+			e.preventDefault();
+			this.showPythonInstallInstructions(modal);
+		};
+
+		links.appendChild(venvPrerequisite);
+		modal.appendChild(links);
+
 		// Add Skip Odoo button to bottom right
 		const skipOdooBtn = AssistaComponents.createSkipButton((e) => {
 			e.preventDefault();
-			this.step3Substep = this.totalSubsteps - 1;
+			this.step3Substep = this.totalSubsteps;
 			this.renderContent(modal);
 		}, 'Skip All');
 		modal.appendChild(skipOdooBtn);
+
+		// After each input is created in the relevant forms, add this:
+		const allInputs = Array.from(form.querySelectorAll('input, select, textarea')).filter(el => {
+			const input = el as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+			return !input.disabled && input.type !== 'hidden';
+		});
+
+		// Ensure all inputs are properly configured for focus
+		allInputs.forEach((el, idx) => {
+			const input = el as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+			// Ensure tabindex is set
+			if (!input.tabIndex) input.tabIndex = 0;
+			// Ensure pointer events are enabled
+			input.style.pointerEvents = 'auto';
+
+			el.addEventListener('keydown', (e) => {
+				const ke = e as KeyboardEvent;
+				if (ke.key === 'Enter') {
+					ke.preventDefault();
+					if (idx < allInputs.length - 1) {
+						(allInputs[idx + 1] as HTMLElement).focus();
+					} else {
+						// Last input: trigger confirm/submit
+						installBtn.click();
+					}
+				}
+			});
+		});
 	}
+
 	private renderDebuggerStep(modal: HTMLElement): void {
 		// Add back button to top left
 		const backBtn = AssistaComponents.createBackButton((e) => {
@@ -1642,7 +1962,7 @@ class AssistaSettingsOverlayService extends Disposable {
 		];
 
 		const inputs: { [k: string]: HTMLInputElement } = {};
-		fields.forEach(field => {
+		fields.forEach(async field => {
 			const row = document.createElement('div');
 			row.style.display = 'flex';
 			row.style.flexDirection = 'column';
@@ -1651,12 +1971,7 @@ class AssistaSettingsOverlayService extends Disposable {
 			let value = ''
 			if (field.key === 'pythonPath' && !this.debuggerConfig.pythonPath && this.venvInstallData.venv_required && this.pendingFolderUri) {
 				const projectPath = this.pendingFolderUri.fsPath || this.pendingFolderUri.path || '';
-				if (this.venvInstallData.odoo_version === '17.0' || this.venvInstallData.odoo_version === '18.0') {
-					const pyVer = this.venvInstallData.python_version || '3.10';
-					value = `${projectPath}/venv/bin/python${pyVer}`;
-				} else {
-					value = `${projectPath}/venv/bin/python3.8`;
-				}
+				value = `${projectPath}/venv/bin/python${this.venvInstallData.python_version.split(".").slice(0, 2).join(".")}`;
 			} else if (field.key === 'odooBinPath' && !this.debuggerConfig.odooBinPath && this.pendingFolderUri) {
 				const projectPath = this.pendingFolderUri.fsPath || this.pendingFolderUri.path || '';
 				const odooBinFullPath = projectPath + '/odoo-bin';
@@ -1707,10 +2022,12 @@ class AssistaSettingsOverlayService extends Disposable {
 						canSelectFolders: false,
 						canSelectMany: false,
 						title: `Select ${field.label}`,
-						openLabel: 'Select File'
+						openLabel: 'Select File',
+						defaultUri: this.pendingFolderUri || undefined
 					});
 					if (result && result.length > 0) {
 						input.value = result[0].fsPath || result[0].path || '';
+						input.value ? floatingLabelDiv.classList.add("has-value") : floatingLabelDiv.classList.remove("has-value")
 					}
 				} catch (err) {
 					console.error('Failed to open file dialog:', err);
@@ -1782,6 +2099,34 @@ class AssistaSettingsOverlayService extends Disposable {
 		const btnRow = AssistaComponents.createButtonRow([skipBtn, confirmBtn]);
 		form.appendChild(btnRow);
 		modal.appendChild(form);
+
+		// After each input is created in the relevant forms, add this:
+		const allInputs = Array.from(form.querySelectorAll('input, select, textarea')).filter(el => {
+			const input = el as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+			return !input.disabled && input.type !== 'hidden';
+		});
+
+		// Ensure all inputs are properly configured for focus
+		allInputs.forEach((el, idx) => {
+			const input = el as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+			// Ensure tabindex is set
+			if (!input.tabIndex) input.tabIndex = 0;
+			// Ensure pointer events are enabled
+			input.style.pointerEvents = 'auto';
+
+			el.addEventListener('keydown', (e) => {
+				const ke = e as KeyboardEvent;
+				if (ke.key === 'Enter') {
+					ke.preventDefault();
+					if (idx < allInputs.length - 1) {
+						(allInputs[idx + 1] as HTMLElement).focus();
+					} else {
+						// Last input: trigger confirm/submit
+						confirmBtn.click();
+					}
+				}
+			});
+		});
 	}
 
 	private renderThemeStep(modal: HTMLElement): void {
@@ -1850,6 +2195,7 @@ class AssistaSettingsOverlayService extends Disposable {
 			card.appendChild(name);
 			card.onclick = () => {
 				this.selectedTheme = theme.realName;
+				// Persist user-scoped welcome theme selection
 				cardElements.forEach(c => c.classList.remove('selected'));
 				card.classList.add('selected');
 				// Only save the selection, do not apply the theme yet
@@ -1893,12 +2239,13 @@ class AssistaSettingsOverlayService extends Disposable {
 		modal.appendChild(quoteBox);
 	}
 
-	private async renderConfigurationStep(modal: HTMLElement): Promise<void> {
-		// Set modal to relative for absolute positioning
+	private async renderConfigurationStepV2(modal: HTMLElement): Promise<void> {
 		modal.style.position = 'relative';
+		// --- Add prominent title below the logo, above the quote ---
 
 		// Insert Logo SVG above the message (reuse from step 0)
 		const logoContainer = document.createElement('div');
+		logoContainer.id = 'assista-logo-container';
 		logoContainer.style.display = 'flex';
 		logoContainer.style.justifyContent = 'center';
 		logoContainer.style.alignItems = 'center';
@@ -1911,8 +2258,8 @@ class AssistaSettingsOverlayService extends Disposable {
 		logoContainer.appendChild(svg);
 		modal.appendChild(logoContainer);
 
-		// --- Add prominent title below the logo, above the quote ---
 		const finalStepTitle = document.createElement('div');
+		finalStepTitle.id = 'assista-final-step-title';
 		finalStepTitle.className = 'assista-title assista-title-gradient';
 		finalStepTitle.textContent = 'Setting up your Odoo development environment';
 		finalStepTitle.style.fontSize = '1.4rem';
@@ -1921,594 +2268,1072 @@ class AssistaSettingsOverlayService extends Disposable {
 		finalStepTitle.style.marginTop = '0.2rem';
 		modal.appendChild(finalStepTitle);
 
-		// Inject gradient style for the title if not present
+		const tinyText = document.createElement('div');
+		tinyText.id = 'assista-final-step-tiny-text';
+		tinyText.textContent = '';
+		tinyText.style.fontSize = '0.85rem';
+		tinyText.style.color = '#999';
+		tinyText.style.textAlign = 'center';
+		tinyText.style.marginTop = '0.3rem';
+		modal.appendChild(tinyText);
 
+		if (this.venvInstallData.venv_required) {
+			finalStepTitle.textContent = 'Creating Python virtual environment';
 
-		// Add a tiny quote text below the logo
-		const quotes = [
-			"Assista IDE — built to simplify every step of Odoo development.",
-			"With Assista, scaffolding an Odoo module is just one click away.",
-			"No more boilerplate — Assista writes it for you.",
-			"Assista IDE is not just an editor, it's your Odoo wingman.",
-			"Spend less time setting up, more time building — thanks to Assista.",
-			"Odoo dev made smarter, cleaner, faster — that's the Assista way.",
-			"Assista gives you superpowers for Odoo models, views, and controllers.",
-			"Wherever Odoo takes you, Assista IDE leads the way.",
-			"Assista understands Odoo so you can focus on writing business logic.",
-			"From init to deploy — Assista is your Odoo development flow.",
-			"Assista turns complexity into clarity — especially in Odoo projects.",
-			"Why configure alone? Assista guides every step of the way.",
-			"Assista IDE: designed by Odoo devs, for Odoo devs.",
-			"Assista turns XML pain into productivity gain.",
-			"Odoo decorators, snippets, and completions — auto-handled by Assista.",
-			"With Assista, Odoo configs aren't confusing — they're guided.",
-			"Write code like a pro — Assista takes care of the rest.",
-			"Assista doesn't just support Odoo — it empowers it.",
-			"Every module you build is faster with Assista at your side.",
-			"Assista: built for full-stack Odoo excellence.",
-			"Great systems aren't built in a rush — they're configured with care.",
-			"You're not just writing code, you're crafting business logic.",
-			"Tools set the stage, but it's the developer who brings the magic.",
-			"A good environment is the first step toward great software.",
-			"Think less about the setup. Think more about the possibilities.",
-			"Behind every smart ERP is a smarter developer.",
-			"Even the best ideas need a solid setup to thrive.",
-			"The environment you're setting up is your playground of ideas.",
-			"Odoo loves developers who plan ahead.",
-			"Every line of config saves you 10 lines of debugging.",
-			"Coding is art. Setup is the canvas.",
-			"Building business, one module at a time.",
-			"What you're doing now? Future-proofing.",
-			"Let the code flow — you're almost there.",
-			"From config to clarity — you're almost live.",
-			"Every system starts as an idea — you're building yours.",
-			"Silence now. Impact later.",
-			"You're defining the rules of your digital game.",
-			"The sooner you setup, the sooner you scale.",
-			"Less time fixing, more time building.",
-			"You're not just writing code — you're solving real-world problems.",
-			"No code yet — just calm before creation.",
-			"You're the architect of automation.",
-			"Think of this as stretching before a marathon.",
-			"From blank slate to business-ready — all starts here.",
-			"This isn't waiting. This is investing in velocity.",
-			"Almost there... just a few lines of YAML away from greatness.",
-			"Good things take time — especially dependencies.",
-			"Take a breath. Soon, you'll be writing the next big Odoo module.",
-			"Loading... because even genius takes a moment to initialize.",
-			"This setup might take a moment — brilliance always does.",
-			"Patience is a developer's best tool during setup.",
-			"Even Rome had a configuration phase.",
-			"You're about to turn imagination into implementation.",
-			"What feels like waiting is actually progress.",
-			"This is the silent hour before the symphony.",
-			"You're not wasting time — you're preparing to save it.",
-			"You're not just installing tools — you're enabling dreams.",
-			"Keep calm and let the configs load.",
-			"No bugs. No chaos. Just clean setup.",
-			"You're tuning the engine before the race.",
-			"One config to rule them all.",
-			"Setup isn't just a step. It's the launchpad.",
-			"You bring logic. Odoo brings leverage.",
-			"Setup today. Scale tomorrow.",
-			"You're not stuck — you're loading greatness.",
-			"Every great feature starts with environment readiness.",
-			"Odoo: where Python meets process.",
-			"Open source, open dreams.",
-			"Environment matters — even for geniuses.",
-			"Prepare the base. Then push the boundaries.",
-			"It's not just setup. It's pre-innovation mode.",
-			"Creating logic. Enabling automation.",
-			"Innovation doesn't wait. Neither should your tools.",
-			"Make it run. Make it right. Make it fast.",
-			"The less you fight your setup, the more you can build.",
-			"Behind each smooth UI is a perfectly tuned backend.",
-			"You're closer to code nirvana than you think.",
-			"Setup is silent progress. Soon it will speak volumes.",
-			"This is the calm before the coding storm.",
-			"Every config file tells a story — yours starts here.",
-			"Soon, you'll be dancing with models and fields.",
-			"Minimal config, maximal control.",
-			"Focus sharpens with the right environment.",
-			"Make it beautiful. Make it Odoo.",
-			"Clean configurations mean clean minds.",
-			"The smarter the start, the smoother the journey.",
-			"What you're setting up now powers what's next.",
-			"This isn't loading. This is initializing creativity.",
-			"You're not just setting up code. You're enabling enterprise magic.",
-			"Precision starts here.",
-			"You're not stuck — you're synchronizing success.",
-			"Clean configs now = fewer bugs later.",
-			"Setup done right is setup done once.",
-			"The fastest way to finish is to start strong.",
-			"Let your IDE carry the weight — you're here to create.",
-			"Today's config is tomorrow's productivity.",
-			"You're aligning your tools with your goals.",
-			"Build environments like you build code — smart and solid.",
-			"Before modules, there must be mechanics.",
-			"No rush. Just readiness."
-		];
-		const quoteBox = document.createElement('div');
-		quoteBox.style.textAlign = 'center';
-		quoteBox.style.color = '#b7adc6';
-		quoteBox.style.fontSize = '0.90rem';
-		quoteBox.style.marginTop = '0.7rem';
-		quoteBox.style.marginBottom = '0.2rem';
-		quoteBox.style.opacity = '0.85';
-		quoteBox.style.fontStyle = 'italic';
-		quoteBox.style.maxWidth = '420px';
-		quoteBox.style.marginLeft = 'auto';
-		quoteBox.style.marginRight = 'auto';
-		quoteBox.style.transition = 'opacity 0.2s';
-		quoteBox.classList.add('assista-final-quote');
-		modal.appendChild(quoteBox);
+			tinyText.textContent = 'Initializing virtual environment installation...';
 
-		// Remove continuous float animation from logoContainer
-		logoContainer.classList.remove('assista-logo-float');
+			let latestProgressUpdate: ProgressUpdate = {
+				mainStep: "init",
+				subStep: "init",
+				message: "No progress yet",
+				status: "in-progress",
+				errorReason: null,
+				timestamp: Date.now(),
+			};
 
-		// Quote cycling logic
-		let quoteIdx = Math.floor(Math.random() * quotes.length);
-		quoteBox.textContent = quotes[quoteIdx];
-		let quoteTimerActive = true;
-		quoteBox.style.transition = 'opacity 0.5s';
+			const progressListener = (_event: any, update: ProgressUpdate) => {
 
-		// Make quoteTimerActive accessible in error handling scope
-		let quoteTimeouts: ReturnType<typeof setTimeout>[] = [];
-		const stopQuoteCycling = () => {
-			quoteTimerActive = false;
-			// Clear all quote-related timeouts
-			quoteTimeouts.forEach(timeout => clearTimeout(timeout));
-			quoteTimeouts = [];
-		};
-		function cycleQuote() {
-			if (!quoteTimerActive) return;
-			// Trigger float animation
-			logoContainer.classList.add('assista-logo-float');
-			const floatTimeout = setTimeout(() => {
-				logoContainer.classList.remove('assista-logo-float');
-				// Fade out quote
-				quoteBox.style.opacity = '0';
-				const fadeTimeout = setTimeout(() => {
-					let nextIdx = quoteIdx;
-					while (nextIdx === quoteIdx) {
-						nextIdx = Math.floor(Math.random() * quotes.length);
-					}
-					quoteIdx = nextIdx;
-					quoteBox.textContent = quotes[quoteIdx];
-					// Fade in
-					quoteBox.style.opacity = '0';
-					const fadeInTimeout = setTimeout(() => {
-						quoteBox.style.opacity = '0.85';
-					}, 10);
-					quoteTimeouts.push(fadeInTimeout);
-					const delay = quotes[quoteIdx].length > 70 ? 7000 : 5000;
-					const cycleTimeout = setTimeout(cycleQuote, delay);
-					quoteTimeouts.push(cycleTimeout);
-				}, 500); // match fade out duration
-				quoteTimeouts.push(fadeTimeout);
-			}, 1200); // float animation duration
-			quoteTimeouts.push(floatTimeout);
-		}
-		const initialTimeout = setTimeout(() => {
-			quoteBox.style.opacity = '0.85';
-			const delay = quotes[quoteIdx].length > 70 ? 7000 : 5000;
-			const cycleTimeout = setTimeout(cycleQuote, delay);
-			quoteTimeouts.push(cycleTimeout);
-		}, 10);
-		quoteTimeouts.push(initialTimeout);
+				latestProgressUpdate = update
 
-		// Remove all status/progress UI. Run setup in background.
-		// --- PROGRESS PERCENTAGE PATCH START ---
-		// Determine which steps are required
-		const steps = [];
-		const hasVenv = this.venvInstallData.venv_required;
-		if (hasVenv) steps.push('venv');
-		if (this.confData.conf_required && this.pendingFolderUri) steps.push('conf');
-		if (this.debugger_required) steps.push('debugger');
-		if (this.selectedTheme) steps.push('theme');
+				// Always show the message in UI
+				tinyText.textContent = update.message;
+			};
 
-		// Check if only theme selection is available
-		const onlyThemeAvailable = steps.length === 1 && steps.includes('theme');
+			window.vscode?.ipcRenderer?.on(
+				"vscode:assistaVenvInstall:progress",
+				progressListener
+			);
 
-		if (onlyThemeAvailable) {
-			// Only theme is available - apply theme directly and show IDE ready
 			try {
-				await this.applySelectedTheme();
-				finalStepTitle.textContent = 'Assista IDE is ready. Your Odoo workspace is all set';
-				finalStepTitle.style.color = '#52c41a'; // Green for success
-				quoteBox.textContent = 'Please wait a moment while we launch your workspace';
-				setTimeout(async () => {
-					if (this.pendingFolderUri) {
-						let hostService = this.hostService;
-						if (!hostService) {
-							hostService = await this.getHostService();
+
+				const targetPath = this.pendingFolderUri.fsPath || this.pendingFolderUri.path || '';
+				const odooVersion = this.venvInstallData.odoo_version
+
+				const result = await window.vscode?.ipcRenderer?.invoke?.(
+					'vscode:assistaVenvInstall',
+					targetPath,
+					this.venvInstallData.python_path,
+					odooVersion,
+				);
+
+				if (result && !result.success) {
+					if (latestProgressUpdate.errorReason === 'branchNotFound') {
+						finalStepTitle.textContent = "Empty virtual environment created";
+						tinyText.style.maxWidth = "50%";
+
+						tinyText.textContent = "Virtual environment was created, but packages could not be installed. This happens when the selected Odoo and Python versions are not recommended. Please choose a compatible Python version or install packages manually.";
+
+						// Flag to check if user clicked continue
+						let continueClicked = false;
+						let editVenvMenu = false;
+
+						const countDown = document.createElement('div');
+						countDown.style.display = 'flex';
+						countDown.style.gap = '1.5rem';
+						countDown.style.justifyContent = 'center';
+						countDown.style.marginTop = '3rem'
+						countDown.style.color = '#e3b2b3';
+
+						const links = document.createElement('div');
+						links.style.display = 'flex';
+						links.style.gap = '1.5rem';
+						links.style.justifyContent = 'center';
+						links.style.marginTop = '3rem'
+
+						// Create the "Continue" link as a separate element
+						const continueLink = document.createElement('a');
+						continueLink.href = "#";
+						continueLink.textContent = "Continue";
+						continueLink.style.color = '#e3b2b3';
+						continueLink.style.fontSize = "1.1em"; // tiny link
+						continueLink.addEventListener('click', (e) => {
+							e.preventDefault();
+							continueClicked = true; // set flag to true
+						});
+
+
+						const editVenv = document.createElement('a');
+						editVenv.href = "#";
+						editVenv.textContent = "Back";
+						editVenv.style.color = '#e3b2b3';
+						editVenv.style.fontSize = "1.1em"; // tiny link
+						editVenv.addEventListener('click', (e) => {
+							e.preventDefault();
+							editVenv.style.cursor = 'wait';
+							editVenvMenu = true;
+						});
+
+						links.appendChild(editVenv)
+						links.appendChild(continueLink);
+
+						// Append the continue link after tinyText safely
+						if (tinyText.parentNode) {
+							if (tinyText.nextSibling) {
+								tinyText.parentNode.insertBefore(countDown, tinyText.nextSibling);
+								tinyText.parentNode.insertBefore(links, countDown);
+							} else {
+								tinyText.parentNode.appendChild(countDown);
+								tinyText.parentNode.appendChild(links);
+							}
 						}
-						await hostService.openWindow([{ folderUri: this.pendingFolderUri }], { forceNewWindow: false });
+
+						// Countdown loop from 10 to 0
+						for (let i = 30; i >= 0; i--) {
+							if (continueClicked) {
+								links.style.display = 'none';
+								break;
+							};
+
+							if (editVenvMenu) {
+								this.step3Substep = 1;
+								this.renderContent(modal)
+								return
+							}
+
+							countDown.textContent = `Opening workspace in ${i}s`;
+
+							await new Promise(resolve => setTimeout(resolve, 1000));
+						}
+
+						if (editVenvMenu) {
+							this.step3Substep = 1;
+							this.renderContent(modal)
+							return
+						}
+
+						links.style.display = 'none';
+						countDown.style.display = 'none';
+
+					} else {
+						this.showErrorModal(modal, latestProgressUpdate);
+						return;
 					}
-					this.hide();
-				}, 1500);
-				return; // Exit early, no progress bar needed
-			} catch (error) {
-				console.error('[Assista] Error applying theme:', error);
-				finalStepTitle.textContent = 'An error occurred during theme application';
-				finalStepTitle.style.color = '#ff4d4f'; // Red for error
+				}
+
+				this.venvInstallData.venv_required = false;
+
+			} catch (err) {
+				this.showErrorModal(modal, latestProgressUpdate)
+			}
+		}
+
+		const start = Date.now();
+
+		finalStepTitle.textContent = 'Setting up your Odoo development environment';
+		tinyText.textContent = 'preparing your workspace...';
+
+		if (this.confData.conf_required) {
+
+			tinyText.textContent = 'Creating Odoo Conf file';
+
+
+			try {
+				const fileService = this.instantiationService?.invokeFunction(accessor => accessor.get(IFileService));
+				if (!fileService) throw new Error('FileService not available');
+				const projectPath = this.pendingFolderUri.fsPath || this.pendingFolderUri.path || '';
+				const userAddonsPath = this.confData.addons_path;
+				let addonsPathLine = `${projectPath}/addons`;
+				if (userAddonsPath && userAddonsPath.trim() !== '') {
+					addonsPathLine += `,${userAddonsPath}`;
+				}
+
+				const accessPortVariable = (this.odooProjectVersion && this.odooProjectVersion === '19.0')
+					? 'http_port'
+					: 'xmlrpc_port';
+				const confContent = `[options]\nadmin_passwd = admin\ndb_host = localhost\ndb_port = 5432\ndb_user = ${this.confData.db_user}\ndb_password = ${this.confData.db_password}\naddons_path = ${addonsPathLine}\n${accessPortVariable} = ${this.confData.xmlrpc_port}\n`;
+				const confUri = URI.joinPath(this.pendingFolderUri, 'odoo.conf');
+				await fileService.createFile(confUri, VSBuffer.fromString(confContent), { overwrite: true } as ICreateFileOptions);
+				this.confData.conf_required = false;
+				this.debugLog('odoo.conf created', { path: confUri.toString() });
+				console.log('[Assista] odoo.conf created successfully:', confUri.toString());
+
+				setTimeout(() => {
+
+				}, 1000);
+			} catch (err) {
+				let latestProgressUpdate: ProgressUpdate = {
+					mainStep: "conf-creator",
+					subStep: "conf-creator",
+					message: err.message || "Hmm… something went wrong while creating the odoo.conf...",
+					status: "error",
+					timestamp: Date.now(),
+				};
+				this.showErrorModal(modal, latestProgressUpdate)
+				return;
+			}
+
+
+		}
+
+		if (this.debugger_required) {
+			try {
+				const fileService = this.instantiationService?.invokeFunction(accessor => accessor.get(IFileService));
+				if (!fileService) throw new Error('FileService not available');
+				const vscodeDirUri = URI.joinPath(this.pendingFolderUri, '.vscode');
+				try { await fileService.createFolder(vscodeDirUri); } catch { }
+				const launchJsonUri = URI.joinPath(vscodeDirUri, 'launch.json');
+				const launchJson = {
+					version: '0.2.0',
+					configurations: [
+						{
+							name: 'Odoo Debug',
+							type: 'python',
+							noDebug: true,
+							request: 'launch',
+							program: this.debuggerConfig.odooBinPath,
+							args: [
+								'-c',
+								this.debuggerConfig.confPath
+							],
+							python: this.debuggerConfig.pythonPath,
+							console: 'internalConsole',
+							justMyCode: false
+						}
+					]
+				};
+				await fileService.createFile(launchJsonUri, VSBuffer.fromString(JSON.stringify(launchJson, null, 2)), { overwrite: true });
+				this.debugger_required = false;
+			} catch (err) {
+				let latestProgressUpdate: ProgressUpdate = {
+					mainStep: "setup-debugger",
+					subStep: "setup-debugger",
+					message: err.message || "Hmm… something went wrong while creating the debugger...",
+					status: "error",
+					timestamp: Date.now(),
+				};
+				this.showErrorModal(modal, latestProgressUpdate)
 				return;
 			}
 		}
 
-		const PRE_STEP = 'pre';
-		const allSteps = [PRE_STEP, ...steps];
-		const stepCount = allSteps.length;
-		const stepRanges = [];
-
-		if (hasVenv) {
-			// venv gets 80%, rest share 20%
-			const restSteps = steps.length - 1;
-			// Pre-step (0%)
-			stepRanges.push([0, 0]);
-			// venv (0-80%)
-			stepRanges.push([0, 80]);
-			// rest steps (conf, debugger, theme)
-			for (let i = 1; i < steps.length; i++) {
-				const start = 80 + Math.round(((i - 1) / restSteps) * 20);
-				const end = 80 + Math.round((i / restSteps) * 20);
-				stepRanges.push([start, end]);
-			}
-		} else {
-			// No venv, all steps share 100% equally
-			for (let i = 0; i < stepCount; i++) {
-				const start = Math.round((i / stepCount) * 100);
-				const end = Math.round(((i + 1) / stepCount) * 100);
-				stepRanges.push([start, end]);
+		if (this.selectedTheme) {
+			try {
+				await this.applySelectedTheme();
+				console.log('[Assista] Theme applied successfully:', this.selectedTheme);
+				this.selectedTheme = null;
+			} catch (err) {
+				let latestProgressUpdate: ProgressUpdate = {
+					mainStep: "theme-apply",
+					subStep: "theme-apply",
+					message: err.message || "Hmm… something went wrong while applying selected...",
+					status: "error",
+					timestamp: Date.now(),
+				};
+				this.showErrorModal(modal, latestProgressUpdate)
+				return;
 			}
 		}
-		const setProgress = (percent: number) => {
-			finalStepTitle.textContent = `Setting up your Odoo development environment (${Math.round(percent)}%)`;
+
+		const end = Date.now();
+		const elapsed = end - start;
+
+		let waitTime = 3000 - elapsed;
+
+		if (elapsed > 3000) {
+			waitTime = 0;
+		}
+
+		setTimeout(() => {
+
+		}, waitTime);
+
+		finalStepTitle.textContent = "Assista IDE is ready. Your Odoo workspace is all set"
+		tinyText.textContent = "Please wait a moment while we launch your workspace";
+
+		setTimeout(async () => {
+			if (this.pendingFolderUri) {
+				let hostService = this.hostService;
+				if (!hostService) {
+					hostService = await this.getHostService();
+				}
+				await hostService.openWindow([{ folderUri: this.pendingFolderUri }], { forceNewWindow: false });
+				this.hide();
+			}
+
+		}, 3000);
+	}
+
+	private showErrorModal(modal: HTMLElement, latestProgressUpdate: ProgressUpdate | null) {
+		// Access existing elements by id
+		const finalStepTitle = document.getElementById('assista-final-step-title');
+		const tinyText = document.getElementById('assista-final-step-tiny-text');
+		const svgContainer = document.getElementById('assista-logo-container')
+
+		svgContainer?.replaceChildren();
+
+		const svgImg = document.createElement('img');
+		svgImg.src = this.themeImages.assistaCat;
+		svgImg.alt = "alt";
+		svgImg.style.width = '190px';
+		svgImg.style.height = '190px';
+		svgImg.style.display = 'block';
+
+		// const newSvg = AssistaSvgUtils.getErrorIconSvgElement()
+
+		svgContainer?.appendChild(svgImg);
+
+		// Determine error message and step
+		let errorMsg = 'Failed to create virtual environment.';
+		if (latestProgressUpdate?.status === "error") {
+			if (latestProgressUpdate?.message) {
+				errorMsg = latestProgressUpdate.message;
+			}
+		}
+
+		const friendlyErrors = [
+			"Oops! Something went wrong.",
+			"Uh-oh! That didn’t work as expected."
+		];
+
+		const randomIndex = Math.floor(Math.random() * friendlyErrors.length);
+		const randomErrorMessage = friendlyErrors[randomIndex];
+
+		// Update content
+		if (finalStepTitle) {
+			finalStepTitle?.classList.remove('assista-title-gradient');
+			finalStepTitle.textContent = randomErrorMessage;
+		}
+
+		if (tinyText) {
+			tinyText.style.color = 'white';
+			tinyText.textContent = errorMsg;
+		}
+
+		// Links container
+		const links = document.createElement('div');
+		links.style.color = '#a0f3f3ff';
+		links.style.display = 'flex';
+		links.style.gap = '1.5rem';
+		links.style.justifyContent = 'center';
+		links.style.position = 'absolute';
+		links.style.bottom = '3rem';
+
+		// Try Again link
+		const tryAgain = document.createElement('a');
+		tryAgain.href = '#';
+		tryAgain.style.color = '#78ebebff';
+		tryAgain.textContent = 'Try Again';
+		tryAgain.onclick = (e) => {
+			e.preventDefault();
+			this.renderContent(modal);
 		};
 
-		async function animateStepRange(start: number, end: number, stepPromise?: Promise<any>) {
-			let current = start;
-			let done = false;
-			if (stepPromise) stepPromise.then(() => { done = true; });
-			else done = true; // For pre-step
-			while (current < end) {
-				setProgress(current);
-				if (done) {
-					await new Promise(res => setTimeout(res, 50));
-				} else {
-					await new Promise(res => setTimeout(res, 1000));
+		// Open Workspace link
+		const openWorkspace = document.createElement('a');
+		openWorkspace.style.color = '#78ebebff';
+		openWorkspace.href = '#';
+		openWorkspace.textContent = 'Open Workspace';
+		openWorkspace.onclick = async (e) => {
+			e.preventDefault();
+			if (this.pendingFolderUri) {
+				let hostService = this.hostService;
+				if (!hostService) {
+					hostService = await this.getHostService();
 				}
-				current++;
+				await hostService.openWindow([{ folderUri: this.pendingFolderUri }], { forceNewWindow: false });
+				this.hide();
 			}
-			setProgress(end);
+		};
+
+		// Documentation link
+		const seeDocs = document.createElement('a');
+		seeDocs.style.color = '#78ebebff';
+		seeDocs.href = 'https://docs.cybrosys.com/assista-ide/';
+		seeDocs.target = '_blank';
+		seeDocs.textContent = 'See Documentation';
+
+		links.appendChild(tryAgain);
+		links.appendChild(openWorkspace);
+		links.appendChild(seeDocs);
+
+		modal.appendChild(links);
+	}
+
+	private async showPythonInstallInstructions(modal: HTMLElement): Promise<void> {
+
+		type CommandStep = {
+			title: string;
+			description: string;
+			command: string;
+		};
+
+		const commands: Record<string, CommandStep[]> = {
+			"3.13": [
+				{
+					title: "Add Deadsnakes Repository",
+					description:
+						"Adds the Deadsnakes PPA repository and updates the package list to install newer Python versions (required for Python 3.13).",
+					command: `sudo add-apt-repository ppa:deadsnakes/ppa -y\nsudo apt-get update`,
+				},
+				{
+					title: "Install Python 3.13",
+					description:
+						"Installs Python 3.13 and its development headers required for Odoo development.",
+					command: `sudo apt install -y python3.13 python3.13-dev`,
+				},
+				{
+					title: "Install Odoo Core Dependencies",
+					description:
+						"Installs Git, pip, and essential system libraries required to compile and run Odoo with Python 3.13. Includes support for PostgreSQL, XML, SSL, LDAP, image processing, scientific computations, and performance optimization.",
+					command: `sudo apt install -y git python3-pip build-essential libjpeg-dev libpq-dev libjpeg8-dev libxml2-dev libssl-dev libffi-dev libmysqlclient-dev libxslt1-dev zlib1g-dev libsasl2-dev libldap2-dev liblcms2-dev libblas-dev libatlas-base-dev`,
+				},
+				{
+					title: "Install Node.js and LESS Compiler",
+					description:
+						"Installs npm and sets up Node.js for Odoo frontend asset compilation. Also installs the LESS CSS preprocessor and clean-css plugin, which are required to compile and optimize Odoo's web assets.",
+					command: `sudo apt install -y npm\nsudo ln -s /usr/bin/nodejs /usr/bin/node\nsudo npm install -g less less-plugin-clean-css\nsudo apt install -y node-less`,
+				},
+				{
+					title: "Install Python venv Module",
+					description:
+						"Installs the Python 3.13 venv module, which is required to create and manage isolated virtual environments for running Odoo.",
+					command: `sudo apt install -y python3.13-venv`,
+				}
+			],
+			"3.12": [
+				{
+					title: "Add Deadsnakes Repository",
+					description:
+						"Adds the Deadsnakes PPA repository and updates the package list to install newer Python versions (required for Python 3.12).",
+					command: `sudo add-apt-repository ppa:deadsnakes/ppa -y\nsudo apt-get update`,
+				},
+				{
+					title: "Install Python 3.12",
+					description:
+						"Installs Python 3.12 and its development headers required for Odoo development.",
+					command: `sudo apt install -y python3.12 python3.12-dev`,
+				},
+				{
+					title: "Install Odoo Core Dependencies",
+					description:
+						"Installs Git, pip, and essential system libraries required to compile and run Odoo with Python 3.12. Includes support for PostgreSQL, XML, SSL, LDAP, image processing, scientific computations, and performance optimization.",
+					command: `sudo apt install -y git python3-pip build-essential libjpeg-dev libpq-dev libjpeg8-dev libxml2-dev libssl-dev libffi-dev libmysqlclient-dev libxslt1-dev zlib1g-dev libsasl2-dev libldap2-dev liblcms2-dev libblas-dev libatlas-base-dev`,
+				},
+				{
+					title: "Install Node.js and LESS Compiler",
+					description:
+						"Installs npm and sets up Node.js for Odoo frontend asset compilation. Also installs the LESS CSS preprocessor and clean-css plugin, which are required to compile and optimize Odoo's web assets.",
+					command: `sudo apt install -y npm\nsudo ln -s /usr/bin/nodejs /usr/bin/node\nsudo npm install -g less less-plugin-clean-css\nsudo apt install -y node-less`,
+				},
+				{
+					title: "Install Python venv Module",
+					description:
+						"Installs the Python 3.12 venv module, which is required to create and manage isolated virtual environments for running Odoo.",
+					command: `sudo apt install -y python3.12-venv`,
+				}
+			],
+			"3.10": [
+				{
+					title: "Install Python 3.10",
+					description:
+						"Installs Python 3.10 and its development headers required for Odoo development.",
+					command: `sudo apt update && sudo apt install -y python3.10 python3.10-dev`,
+				},
+				{
+					title: "Install Odoo Core Dependencies",
+					description:
+						"Installs Git, pip, Python development headers, and essential system libraries needed for Odoo development with Python 3.10. Includes support for PostgreSQL, XML, SSL, LDAP, image processing, scientific computations, and performance optimization.",
+					command: `sudo apt install -y git python3-pip python-dev python3-dev libxml2-dev libxslt1-dev zlib1g-dev libsasl2-dev libldap2-dev build-essential libssl-dev libffi-dev libmysqlclient-dev libjpeg-dev libpq-dev libjpeg8-dev liblcms2-dev libblas-dev libatlas-base-dev`,
+				},
+				{
+					title: "Install Node.js and LESS Compiler",
+					description:
+						"Installs npm and sets up Node.js for Odoo frontend asset compilation. Also installs the LESS CSS preprocessor and clean-css plugin, which are required to compile and optimize Odoo's web assets.",
+					command: `sudo apt install -y npm\nsudo ln -s /usr/bin/nodejs /usr/bin/node\nsudo npm install -g less less-plugin-clean-css\nsudo apt-get install -y node-less`,
+				},
+				{
+					title: "Install Python venv Module",
+					description:
+						"Installs the Python 3.10 venv module, which is required to create and manage isolated virtual environments for running Odoo.",
+					command: `sudo apt install python3.10-venv`,
+				}
+			],
+			"3.8": [
+				{
+					title: "Install Python 3.8",
+					description:
+						"Installs Python 3.8 and its development headers required for Odoo development.",
+					command: `sudo apt update && sudo apt install -y python3.8 python3.8-dev`,
+				},
+				{
+					title: "Add Deadsnakes Repository (Optional)",
+					description:
+						"Adds the Deadsnakes PPA if Python 3.8 is not available in the system repositories.",
+					command: `sudo add-apt-repository ppa:deadsnakes/ppa -y\nsudo apt-get update`,
+				},
+				{
+					title: "Install Odoo Core Dependencies",
+					description:
+						"Installs Git, pip, Python 3.8 development headers, and essential system libraries required for Odoo with Python 3.8. Includes PostgreSQL, XML, SSL, LDAP, image processing, scientific computations, and performance optimization support.",
+					command: `sudo apt install -y git python3-pip python3.8-dev build-essential libxml2-dev libxslt1-dev zlib1g-dev libsasl2-dev libldap2-dev libssl-dev libffi-dev libmysqlclient-dev libjpeg-dev libpq-dev libjpeg8-dev liblcms2-dev libblas-dev libatlas-base-dev`,
+				},
+				{
+					title: "Install Node.js and LESS Compiler",
+					description:
+						"Installs npm and sets up Node.js for Odoo frontend asset compilation. Also installs the LESS CSS preprocessor and clean-css plugin, required to compile and optimize Odoo's web assets.",
+					command: `sudo apt install -y npm\nsudo ln -s /usr/bin/nodejs /usr/bin/node\nsudo npm install -g less less-plugin-clean-css\nsudo apt-get install -y node-less`,
+				},
+				{
+					title: "Install Python venv Module",
+					description:
+						"Installs the Python 3.8 venv module, which is required to create and manage isolated virtual environments for running Odoo.",
+					command: `sudo apt install python3.8-venv`,
+				}
+			],
+
+		};
+
+		// Remove existing content
+		while (modal.firstChild) {
+			modal.removeChild(modal.firstChild);
 		}
 
-		(async () => {
-			let errorOccurred = false;
-			try {
-				// Pre-step animation
-				await animateStepRange(stepRanges[0][0], stepRanges[0][1], undefined);
-				let stepIdx = 1;
-				// Step 1: venv
-				if (steps.includes('venv')) {
-					let stepPromise: Promise<any>;
-					let venvProgress = 0;
-					let venvProgressListener = (event: any, data: any) => {
-						if (data && typeof data.data === 'string') {
-							// Handle error messages
-							if (data.type === 'error') {
-								console.error('[Assista] Venv install error received:', data.data);
-								// Don't throw here, let the main promise handle the error
-								return;
-							}
+		// Add back button to top left
+		const backBtn = AssistaComponents.createBackButton((e) => {
+			e.stopPropagation();
+			this.renderContent(modal);
+		});
+		modal.appendChild(backBtn);
 
-							// Handle progress messages
-							const match = data.data.match(/Downloading Odoo venv: (\d+)%/);
-							if (match) {
-								venvProgress = parseInt(match[1], 10);
-								// Map 0-100% to 0-80%
-								const mapped = Math.round((venvProgress / 100) * 80);
-								setProgress(mapped);
-							}
-						}
-					};
-					window.vscode?.ipcRenderer?.on?.('vscode:assistaVenvInstallProgress', venvProgressListener);
-					stepPromise = (async () => {
-						try {
-							const result = await window.vscode?.ipcRenderer?.invoke?.('vscode:assistaInstallVenv', {
-								odooVersion: this.venvInstallData.odoo_version,
-								pythonVersion: this.venvInstallData.python_version,
-								projectPath: this.pendingFolderUri?.fsPath || this.pendingFolderUri?.path || ''
-							});
+		const headerDiv = document.createElement('div');
+		headerDiv.style.display = 'flex';
+		headerDiv.style.flexDirection = 'column';
+		headerDiv.style.alignItems = 'center';
+		headerDiv.style.justifyContent = 'flex-start';
+		headerDiv.style.width = '100%';
+		headerDiv.style.marginBottom = '1.5rem';
+		headerDiv.style.flexShrink = '0';
 
-							// Check if the operation was successful
-							if (result && result.success === false) {
-								throw new Error(result.error || 'Unknown error occurred during venv installation');
-							}
 
-							setProgress(80); // Snap to 80% at the end
-							console.log('[Assista] Python venv installed successfully');
-						} catch (err) {
-							this.debugError('Venv install failed', err);
-							finalStepTitle.textContent = 'An error occurred during venv installation';
-							const quoteBox = modal.querySelector('.assista-final-quote') as HTMLDivElement;
-							if (quoteBox) {
-								// Stop quote cycling when error occurs
-								stopQuoteCycling();
-								quoteBox.textContent = getMinimalErrorMessage(err);
-								// Remove any existing error action buttons
-								let errorActions = modal.querySelector('.assista-error-actions') as HTMLDivElement;
-								if (errorActions) errorActions.remove();
-								// Add error action buttons
-								errorActions = document.createElement('div') as HTMLDivElement;
-								errorActions.className = 'assista-error-actions';
-								errorActions.style.display = 'flex';
-								errorActions.style.justifyContent = 'center';
-								errorActions.style.gap = '1.2rem';
-								errorActions.style.marginTop = '2rem';
-								errorActions.style.marginBottom = '0.5rem';
-								errorActions.style.alignItems = 'flex-start';
-								// Skip Step button
-								const skipBtn = AssistaComponents.createSecondaryButton(async (e) => {
-									e.preventDefault();
-									// Open workspace and hide modal
-									if (this.pendingFolderUri) {
-										let hostService = this.hostService;
-										if (!hostService) {
-											hostService = await this.getHostService();
-										}
-										await hostService.openWindow([{ folderUri: this.pendingFolderUri }], { forceNewWindow: false });
-									}
-									this.hide();
-								}, 'Skip Step');
-								// Start Over button
-								const startOverBtn = AssistaComponents.createPrimaryButton((e) => {
-									e.preventDefault();
-									this.step = 2;
-									this.step3Substep = 4;
-									this.renderContent(modal);
-								}, 'Start Over');
-								errorActions.appendChild(skipBtn);
-								errorActions.appendChild(startOverBtn);
-								quoteBox.insertAdjacentElement('afterend', errorActions);
-							}
-							errorOccurred = true;
-							throw err;
-						}
-						await new Promise(resolve => setTimeout(resolve, 1200));
-						window.vscode?.ipcRenderer?.removeListener?.('vscode:assistaVenvInstallProgress', venvProgressListener);
-					})();
-					await stepPromise;
-					this.venvInstallData.venv_required = false;
-					stepIdx++;
-				}
-				// Step 2: conf
-				if (steps.includes('conf')) {
-					let stepPromise = (async () => {
-						try {
-							const fileService = this.instantiationService?.invokeFunction(accessor => accessor.get(IFileService));
-							if (!fileService) throw new Error('FileService not available');
-							const projectPath = this.pendingFolderUri.fsPath || this.pendingFolderUri.path || '';
-							const userAddonsPath = this.confData.addons_path;
-							let addonsPathLine = `${projectPath}/addons`;
-							if (userAddonsPath && userAddonsPath.trim() !== '') {
-								addonsPathLine += `,${userAddonsPath}`;
-							}
-							const confContent = `[options]\nadmin_passwd = admin\ndb_host = localhost\ndb_port = 5432\ndb_user = ${this.confData.db_user}\ndb_password = ${this.confData.db_password}\naddons_path = ${addonsPathLine}\nxmlrpc_port = ${this.confData.xmlrpc_port}\n`;
-							const confUri = URI.joinPath(this.pendingFolderUri, 'odoo.conf');
-							await fileService.createFile(confUri, VSBuffer.fromString(confContent), { overwrite: true } as ICreateFileOptions);
-							this.debugLog('odoo.conf created', { path: confUri.toString() });
-							console.log('[Assista] odoo.conf created successfully:', confUri.toString());
-							await new Promise(resolve => setTimeout(resolve, 3000));
-						} catch (err) {
-							this.debugError('Conf creation failed', err);
-							finalStepTitle.textContent = 'An error occurred during configuration';
-							const quoteBox = modal.querySelector('.assista-final-quote') as HTMLDivElement;
-							if (quoteBox) {
-								quoteBox.textContent = getMinimalErrorMessage(err);
-								let errorActions = modal.querySelector('.assista-error-actions') as HTMLDivElement;
-								if (errorActions) errorActions.remove();
-								errorActions = document.createElement('div') as HTMLDivElement;
-								errorActions.className = 'assista-error-actions';
-								errorActions.style.display = 'flex';
-								errorActions.style.justifyContent = 'center';
-								errorActions.style.gap = '1.2rem';
-								errorActions.style.marginTop = '1.2rem';
-								errorActions.style.marginBottom = '0.5rem';
-								const skipBtn = AssistaComponents.createSecondaryButton(async (e) => {
-									e.preventDefault();
-									// Open workspace and hide modal
-									if (this.pendingFolderUri) {
-										let hostService = this.hostService;
-										if (!hostService) {
-											hostService = await this.getHostService();
-										}
-										await hostService.openWindow([{ folderUri: this.pendingFolderUri }], { forceNewWindow: false });
-									}
-									this.hide();
-								}, 'Skip Step');
-								// Start Over button
-								const startOverBtn = AssistaComponents.createPrimaryButton((e) => {
-									e.preventDefault();
-									this.step = 2;
-									this.step3Substep = 4;
-									this.renderContent(modal);
-								}, 'Start Over');
-								errorActions.appendChild(skipBtn);
-								errorActions.appendChild(startOverBtn);
-								quoteBox.insertAdjacentElement('afterend', errorActions);
-							}
-							errorOccurred = true;
-							throw err;
-						}
-					})();
-					await animateStepRange(stepRanges[stepIdx][0], stepRanges[stepIdx][1], stepPromise);
-					this.confData.conf_required = false;
-					stepIdx++;
-				}
-				// Step 3: Debugger
-				if (steps.includes('debugger')) {
-					let stepPromise = (async () => {
-						try {
-							const fileService = this.instantiationService?.invokeFunction(accessor => accessor.get(IFileService));
-							if (!fileService) throw new Error('FileService not available');
-							const vscodeDirUri = URI.joinPath(this.pendingFolderUri, '.vscode');
-							try { await fileService.createFolder(vscodeDirUri); } catch { }
-							const launchJsonUri = URI.joinPath(vscodeDirUri, 'launch.json');
-							const launchJson = {
-				                                version: '0.2.0',
-				                                configurations: [
-				                                    {
-				                                        name: 'Odoo Debug',
-				                                        type: 'python',
-														noDebug: true,
-				                                        request: 'launch',
-				                                        program: this.debuggerConfig.odooBinPath,
-				                                        args: [
-				                                            '-c',
-				                                            this.debuggerConfig.confPath
-				                                        ],
-				                                        python: this.debuggerConfig.pythonPath,
-				                                        console: 'internalConsole',
-				                                        justMyCode: false
-				                                    }
-				                                ]
-				                            };
-							await fileService.createFile(launchJsonUri, VSBuffer.fromString(JSON.stringify(launchJson, null, 2)), { overwrite: true });
-							if (this.selectedTheme) {
-								await this.applySelectedTheme();
-							}
-							console.log('[Assista] Debugger setup (launch.json) created successfully:', launchJsonUri.toString());
-							await new Promise(resolve => setTimeout(resolve, 1200));
-						} catch (err) {
-							this.debugError('Debugger setup failed', err);
-							finalStepTitle.textContent = 'An error occurred during debugger setup';
-							const quoteBox = modal.querySelector('.assista-final-quote') as HTMLDivElement;
-							if (quoteBox) {
-								quoteBox.textContent = getMinimalErrorMessage(err);
-								let errorActions = modal.querySelector('.assista-error-actions') as HTMLDivElement;
-								if (errorActions) errorActions.remove();
-								errorActions = document.createElement('div') as HTMLDivElement;
-								errorActions.className = 'assista-error-actions';
-								errorActions.style.display = 'flex';
-								errorActions.style.justifyContent = 'center';
-								errorActions.style.gap = '1.2rem';
-								errorActions.style.marginTop = '1.2rem';
-								errorActions.style.marginBottom = '0.5rem';
-								const skipBtn = AssistaComponents.createSecondaryButton(async (e) => {
-									e.preventDefault();
-									// Open workspace and hide modal
-									if (this.pendingFolderUri) {
-										let hostService = this.hostService;
-										if (!hostService) {
-											hostService = await this.getHostService();
-										}
-										await hostService.openWindow([{ folderUri: this.pendingFolderUri }], { forceNewWindow: false });
-									}
-									this.hide();
-								}, 'Skip Step');
-								// Start Over button
-								const startOverBtn = AssistaComponents.createPrimaryButton((e) => {
-									e.preventDefault();
-									this.step = 2;
-									this.step3Substep = 4;
-									this.renderContent(modal);
-								}, 'Start Over');
-								errorActions.appendChild(skipBtn);
-								errorActions.appendChild(startOverBtn);
-								quoteBox.insertAdjacentElement('afterend', errorActions);
-							}
-							errorOccurred = true;
-							throw err;
-						}
-					})();
-					await animateStepRange(stepRanges[stepIdx][0], stepRanges[stepIdx][1], stepPromise);
-					this.debugger_required = false;
-					stepIdx++;
-				}
-				// Step 4: Theme
-				if (steps.includes('theme')) {
-					let stepPromise = (async () => {
-						try {
-							await this.applySelectedTheme();
-							console.log('[Assista] Theme applied successfully:', this.selectedTheme);
-							await new Promise(resolve => setTimeout(resolve, 800));
-						} catch (err) {
-							this.debugError('Theme apply failed', err);
-							finalStepTitle.textContent = 'An error occurred during theme application';
-							const quoteBox = modal.querySelector('.assista-final-quote') as HTMLDivElement;
-							if (quoteBox) {
-								quoteBox.textContent = getMinimalErrorMessage(err);
-								let errorActions = modal.querySelector('.assista-error-actions') as HTMLDivElement;
-								if (errorActions) errorActions.remove();
-								errorActions = document.createElement('div') as HTMLDivElement;
-								errorActions.className = 'assista-error-actions';
-								errorActions.style.display = 'flex';
-								errorActions.style.justifyContent = 'center';
-								errorActions.style.gap = '1.2rem';
-								errorActions.style.marginTop = '1.2rem';
-								errorActions.style.marginBottom = '0.5rem';
-								const skipBtn = AssistaComponents.createSecondaryButton(async (e) => {
-									e.preventDefault();
-									// Open workspace and hide modal
-									if (this.pendingFolderUri) {
-										let hostService = this.hostService;
-										if (!hostService) {
-											hostService = await this.getHostService();
-										}
-										await hostService.openWindow([{ folderUri: this.pendingFolderUri }], { forceNewWindow: false });
-									}
-									this.hide();
-								}, 'Skip Step');
-								// Start Over button
-								const startOverBtn = AssistaComponents.createPrimaryButton((e) => {
-									e.preventDefault();
-									this.step = 2;
-									this.step3Substep = 4;
-									this.renderContent(modal);
-								}, 'Start Over');
-								errorActions.appendChild(skipBtn);
-								errorActions.appendChild(startOverBtn);
-								quoteBox.insertAdjacentElement('afterend', errorActions);
-							}
-							errorOccurred = true;
-							throw err;
-						}
-					})();
-					await animateStepRange(stepRanges[stepIdx][0], stepRanges[stepIdx][1], stepPromise);
-					this.selectedTheme = null;
-					stepIdx++;
-				}
-				// Snap to 100% at the end
-				setProgress(100);
-				finalStepTitle.textContent = 'Assista IDE is ready. Your Odoo workspace is all set';
-				const currentQuoteBox = modal.querySelector('.assista-final-quote');
-				if (currentQuoteBox) {
-					currentQuoteBox.textContent = 'Please wait a moment while we launch your workspace';
-				}
-				await new Promise(resolve => setTimeout(resolve, 4000));
-				if (this.pendingFolderUri) {
-					let hostService = this.hostService;
-					if (!hostService) {
-						hostService = await this.getHostService();
-					}
-					await hostService.openWindow([{ folderUri: this.pendingFolderUri }], { forceNewWindow: false });
-					this.hide();
-				}
-			} catch (err) {
-				this.debugError('Setup sequence failed', err);
-				// Optionally, show a static error message here if desired
-				errorOccurred = true;
-			} finally {
-				quoteTimerActive = false;
-				// Only hide the modal if no error occurred
-				if (!errorOccurred) {
-					this.hide();
-				}
+		const title = AssistaComponents.createTypingSubtitle("Odoo Setup Prerequisites by Python Version", '1.65rem');
+		title.style.setProperty('font-size', '1.65rem', 'important');
+		title.style.setProperty('font-weight', '700', 'important');
+
+		headerDiv.appendChild(title);
+
+		const subtitle = document.createElement('div');
+		subtitle.textContent = 'To create a Python virtual environment, please ensure you have the following prerequisites installed on your system:';
+		subtitle.style.color = '#999';
+		subtitle.style.setProperty('font-weight', '400', 'important');
+		subtitle.style.textAlign = 'center';
+		subtitle.style.marginBottom = '2.5rem';
+		subtitle.style.fontSize = '0.95rem';
+		headerDiv.appendChild(subtitle);
+
+		modal.appendChild(headerDiv);
+
+		const pythonVersions = Object.keys(commands);
+
+		const pythonPlans = pythonVersions.map((ver, index) => ({
+			value: ver,
+			label: `Python ${ver}`,
+			color: 'rosegold' as "silver" | "gold" | "platinum" | "rosegold",
+			checked: index === 0
+		}));
+
+		const pythonRadioParentDivResponsive = document.createElement('div');
+		pythonRadioParentDivResponsive.style.width = 'clamp(200px, 30%, 400px)';
+		pythonRadioParentDivResponsive.style.display = "flex";
+		pythonRadioParentDivResponsive.style.flexDirection = "column";
+
+		const pythonRadioDivResponsive = AssistaComponents.createGlassRadioGroup(pythonPlans);
+
+		pythonRadioParentDivResponsive.appendChild(pythonRadioDivResponsive);
+		modal.appendChild(pythonRadioParentDivResponsive);
+
+		pythonRadioParentDivResponsive.addEventListener('change', async () => {
+			await instructionController();
+		});
+
+		await instructionController();
+
+		async function instructionController() {
+
+			document.getElementById('assista-python-instructions-container')?.remove();
+			const selectedVersion = pythonRadioParentDivResponsive.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value || pythonVersions[0];
+			const instructions = commands[selectedVersion] || [];
+
+			const mainDiv = document.createElement('div');
+			mainDiv.id = 'assista-python-instructions-container';
+			mainDiv.style.display = 'flex';
+			mainDiv.style.flex = '1 1 auto';
+			mainDiv.style.flexDirection = 'column';
+			mainDiv.style.justifyContent = 'flex-start';
+			mainDiv.style.width = '70%';
+			mainDiv.style.marginTop = '2.5rem';
+			mainDiv.style.alignItems = 'center';
+			mainDiv.style.maxHeight = '70vh';
+			mainDiv.style.overflowY = 'auto';
+			mainDiv.style.overflowX = 'hidden';
+			mainDiv.style.paddingRight = '1rem';
+
+			const style = document.createElement('style');
+			style.textContent = `
+			#assista-python-instructions-container::-webkit-scrollbar {
+				width: 6px; /* width of vertical scrollbar */
 			}
-		})();
+			#assista-python-instructions-container::-webkit-scrollbar-track {
+				background: #242931ff; /* track color */
+				border-radius: 4px;
+			}
+			#assista-python-instructions-container::-webkit-scrollbar-thumb {
+				background: #bc8487; /* thumb color */
+				border-radius: 4px;
+			}
+			#assista-python-instructions-container::-webkit-scrollbar-thumb:hover {
+				background: #bd8a8cff; /* hover color */
+			}
+			`;
+
+			document.head.appendChild(style);
+
+			instructions.forEach((step, index) => {
+				const stepDiv = document.createElement('div');
+				stepDiv.style.padding = '1rem';
+				stepDiv.style.marginBottom = '1.5rem';
+				stepDiv.style.width = '80%';
+				stepDiv.style.display = 'flex';
+				stepDiv.style.flexDirection = 'column';
+				stepDiv.style.alignItems = 'flex-start';
+				stepDiv.style.gap = '0.25rem';
+
+				const commandTitle = AssistaComponents.createSubtitle(step.title);
+				commandTitle.style.margin = '0';
+				commandTitle.style.setProperty('margin-bottom', '0.25rem', 'important');
+				commandTitle.style.textAlign = 'left';
+				commandTitle.style.setProperty('font-weight', '700', 'important');
+				commandTitle.style.setProperty('font-size', '1.20rem', 'important');
+				commandTitle.style.lineHeight = '1.3';
+
+				const description = document.createElement('div');
+				description.textContent = step.description;
+				description.style.width = '100%';
+				description.style.color = '#999';
+				description.style.textAlign = 'left';
+				description.style.margin = '0';
+				description.style.marginTop = '0.25rem';
+				description.style.marginBottom = '1.5rem';
+				description.style.fontSize = '0.97rem';
+				description.style.lineHeight = '1.5';
+
+
+				const commandBox = document.createElement('div');
+				commandBox.textContent = step.command;
+				commandBox.style.position = 'relative';
+				commandBox.style.width = '100%';
+				commandBox.style.backgroundColor = 'rgba(255, 255, 255, 0.05)';
+				commandBox.style.padding = '1.25rem 2rem';
+				commandBox.style.borderRadius = '6px';
+				commandBox.style.fontFamily = `'Ubuntu Mono', monospace`;
+				commandBox.style.fontSize = '0.9rem';
+				commandBox.style.lineHeight = '1.5';
+				commandBox.style.letterSpacing = '0.5px';
+				commandBox.style.color = '#999';
+				commandBox.style.whiteSpace = 'pre-wrap';
+				commandBox.style.wordBreak = 'break-all';
+				commandBox.style.userSelect = 'all';
+
+				// Create the label
+				const bashLabel = document.createElement('span');
+				bashLabel.textContent = 'bash';
+				bashLabel.style.position = 'absolute';
+				bashLabel.style.top = '4px';
+				bashLabel.style.right = '4px';
+				bashLabel.style.background = '#2d2d2d';
+				bashLabel.style.color = '#eaeee2ff';
+				bashLabel.style.fontSize = '0.75rem';
+				bashLabel.style.fontFamily = `'Ubuntu Mono', 'JetBrains Mono', monospace`;
+				bashLabel.style.padding = '1.5px 6px';
+				bashLabel.style.borderRadius = '4px';
+
+				const copyBtn = document.createElement('span');
+				copyBtn.style.display = 'none';
+				copyBtn.className = 'codicon codicon-copy';
+				copyBtn.title = 'Copy to clipboard';
+				copyBtn.style.position = 'absolute';
+				copyBtn.style.cursor = 'pointer';
+				copyBtn.style.top = '50%';
+				copyBtn.style.right = '10px';
+				copyBtn.style.transform = 'translateY(-50%)';
+				copyBtn.style.background = '#bd8a8cff';
+				copyBtn.style.color = '#eaeee2ff';
+				copyBtn.style.fontSize = '0.75rem';
+				copyBtn.style.fontFamily = `'Ubuntu Mono', 'JetBrains Mono', monospace`;
+				copyBtn.style.padding = '13px 13px';
+				copyBtn.style.borderRadius = '4px';
+				copyBtn.onclick = async () => {
+					try {
+						const result = await window.vscode?.ipcRenderer?.invoke?.(
+							'vscode:copyCommandToClipboard',
+							step.command,
+						);
+						if (result) {
+							copyBtn.className = 'codicon codicon-check';
+							copyBtn.title = 'Copied!';
+							setTimeout(() => {
+								copyBtn.className = 'codicon codicon-copy';
+								copyBtn.title = 'Copy to clipboard';
+							}, 2000);
+						}
+						else {
+							copyBtn.className = 'codicon codicon-error';
+							copyBtn.title = 'Something went wrong';
+							setTimeout(() => {
+								copyBtn.className = 'codicon codicon-copy';
+								copyBtn.title = 'Copy to clipboard';
+							}, 2000);
+						}
+					} catch (err) {
+						console.error('Failed to copy command to clipboard:', err);
+						copyBtn.className = 'codicon codicon-error';
+						copyBtn.title = 'Something went wrong';
+						setTimeout(() => {
+							copyBtn.className = 'codicon codicon-copy';
+							copyBtn.title = 'Copy to clipboard';
+						}, 2000);
+					}
+				};
+				commandBox.appendChild(bashLabel);
+				commandBox.appendChild(copyBtn);
+				commandBox.addEventListener('mouseenter', () => {
+					bashLabel.style.display = 'none';
+					copyBtn.style.display = '';
+				});
+				commandBox.addEventListener('mouseleave', () => {
+					bashLabel.style.display = '';
+					copyBtn.style.display = 'none';
+				});
+				stepDiv.appendChild(commandTitle);
+				stepDiv.appendChild(description);
+				stepDiv.appendChild(commandBox);
+				mainDiv.appendChild(stepDiv);
+			});
+			modal.appendChild(mainDiv);
+		}
+
 	}
+
+	private async showPostgresUserSetupInstruction(modal: HTMLElement): Promise<void> {
+
+		type CommandStep = {
+			title: string;
+			description: string;
+			command: string;
+			commandBoxType?: string;
+		};
+
+		const version = this.odooProjectVersion ? this.odooProjectVersion.split(".")[0] : '-user';
+
+		const commands: Record<string, CommandStep[]> = {
+			"linux": [
+				{
+					title: "Check PostgreSQL Version",
+					description:
+						"Verifies if PostgreSQL is already installed on your system by checking the available version.",
+					command: "psql --version",
+					commandBoxType: "bash",
+				},
+				{
+					title: "Install PostgreSQL",
+					description:
+						"Installs PostgreSQL server and client tools required for Odoo to connect and manage the database.",
+					command: "sudo apt install postgresql postgresql-client",
+					commandBoxType: "bash",
+				},
+				{
+					title: "Switch to PostgreSQL User",
+					description:
+						"Switches to the default PostgreSQL superuser account (`postgres`) to perform database operations.",
+					command: "sudo su - postgres",
+					commandBoxType: "bash",
+				},
+				{
+					title: "Create Odoo Database User",
+					description:
+						`Creates a new PostgreSQL user \`odoo${version}\` with permission to create databases but without superuser or role creation privileges. You will be prompted to set a password.`,
+					command:
+						`createuser --createdb --username postgres --no-createrole --no-superuser --pwprompt odoo${version}`,
+					commandBoxType: "postgres",
+				},
+				{
+					title: "Open PostgreSQL Shell",
+					description:
+						"Starts the PostgreSQL interactive terminal to run SQL commands.",
+					command: "psql",
+					commandBoxType: "postgres",
+				},
+				{
+					title: "Grant Superuser Privileges",
+					description:
+						`Elevates the \`odoo${version}\` user to superuser, allowing Odoo full access to manage databases.`,
+					command: `ALTER USER odoo${version} WITH SUPERUSER;`,
+					commandBoxType: "psql",
+				},
+				{
+					title: "List All PostgreSQL Users (Optional)",
+					description:
+						`Displays a list of all PostgreSQL roles/users to verify that \`odoo${version}\` has been created and granted superuser privileges.`,
+					command: "\\du",
+					commandBoxType: "psql",
+				},
+				{
+					title: "Exit PostgreSQL Shell",
+					description:
+						"Closes the PostgreSQL interactive terminal and returns to the `postgres` shell.",
+					command: "\\q",
+					commandBoxType: "psql",
+				},
+				{
+					title: "Exit PostgreSQL User",
+					description:
+						"Exits the `postgres` user session and returns to your system shell.",
+					command: "exit",
+					commandBoxType: "postgres",
+				},
+			],
+			"macos": [],
+			"windows": [],
+		};
+
+		// Remove existing content
+		while (modal.firstChild) {
+			modal.removeChild(modal.firstChild);
+		}
+
+		// Add back button to top left
+		const backBtn = AssistaComponents.createBackButton((e) => {
+			e.stopPropagation();
+			this.renderContent(modal);
+		});
+		modal.appendChild(backBtn);
+
+		if (commands[this.hostOS].length === 0) {
+			const sleepingCat = AssistaComponents.createSvgContainer(this.themeImages.assistaCat);
+			const svgImg = sleepingCat.querySelector('img');
+			if (svgImg) {
+				svgImg.style.width = '190px';
+				svgImg.style.height = '190px';
+				svgImg.style.display = 'block';
+			}
+			modal.appendChild(sleepingCat);
+
+			const errorTitle = document.createElement('div');
+			errorTitle.id = 'assista-final-step-title';
+			errorTitle.className = 'assista-title';
+			errorTitle.textContent = 'Oops! There are no data available for your OS yet.';
+			errorTitle.style.fontSize = '1.15rem';
+			errorTitle.style.textAlign = 'center';
+			errorTitle.style.marginBottom = '0.7rem';
+			errorTitle.style.marginTop = '0.2rem';
+			modal.appendChild(errorTitle);
+			return;
+		}
+
+		const headerDiv = document.createElement('div');
+		headerDiv.style.display = 'flex';
+		headerDiv.style.flexDirection = 'column';
+		headerDiv.style.alignItems = 'center';
+		headerDiv.style.justifyContent = 'flex-start';
+		headerDiv.style.width = '100%';
+		headerDiv.style.marginBottom = '1.5rem';
+		headerDiv.style.flexShrink = '0';
+
+
+		const title = AssistaComponents.createTypingSubtitle("Create Postgres User for Your Odoo Project", '1.65rem');
+		title.style.setProperty('font-size', '1.65rem', 'important');
+		title.style.setProperty('font-weight', '700', 'important');
+
+		headerDiv.appendChild(title);
+
+		const subtitle = document.createElement('div');
+		subtitle.textContent = 'Create a dedicated PostgreSQL user for your Odoo instance by following these steps:';
+		subtitle.style.color = '#999';
+		subtitle.style.setProperty('font-weight', '400', 'important');
+		subtitle.style.textAlign = 'center';
+		subtitle.style.marginBottom = '2.5rem';
+		subtitle.style.fontSize = '0.95rem';
+		headerDiv.appendChild(subtitle);
+
+		modal.appendChild(headerDiv);
+
+		const mainDiv = document.createElement('div');
+		mainDiv.id = 'assista-python-instructions-container';
+		mainDiv.style.display = 'flex';
+		mainDiv.style.flex = '1 1 auto';
+		mainDiv.style.flexDirection = 'column';
+		mainDiv.style.justifyContent = 'flex-start';
+		mainDiv.style.width = '70%';
+		mainDiv.style.marginTop = '2.5rem';
+		mainDiv.style.alignItems = 'center';
+		mainDiv.style.maxHeight = '70vh';
+		mainDiv.style.overflowY = 'auto';
+		mainDiv.style.overflowX = 'hidden';
+		mainDiv.style.paddingRight = '1rem';
+
+		const style = document.createElement('style');
+		style.textContent = `
+			#assista-python-instructions-container::-webkit-scrollbar {
+				width: 6px; /* width of vertical scrollbar */
+			}
+			#assista-python-instructions-container::-webkit-scrollbar-track {
+				background: #242931ff; /* track color */
+				border-radius: 4px;
+			}
+			#assista-python-instructions-container::-webkit-scrollbar-thumb {
+				background: #bc8487; /* thumb color */
+				border-radius: 4px;
+			}
+			#assista-python-instructions-container::-webkit-scrollbar-thumb:hover {
+				background: #bd8a8cff; /* hover color */
+			}
+			`;
+
+		document.head.appendChild(style);
+
+		const instructions = commands[this.hostOS];
+
+		instructions.forEach((step, index) => {
+			const stepDiv = document.createElement('div');
+			stepDiv.style.padding = '1rem';
+			stepDiv.style.marginBottom = '1.5rem';
+			stepDiv.style.width = '80%';
+			stepDiv.style.display = 'flex';
+			stepDiv.style.flexDirection = 'column';
+			stepDiv.style.alignItems = 'flex-start';
+			stepDiv.style.gap = '0.25rem';
+
+			const commandTitle = AssistaComponents.createSubtitle(step.title);
+			commandTitle.style.margin = '0';
+			commandTitle.style.setProperty('margin-bottom', '0.25rem', 'important');
+			commandTitle.style.textAlign = 'left';
+			commandTitle.style.setProperty('font-weight', '700', 'important');
+			commandTitle.style.setProperty('font-size', '1.20rem', 'important');
+			commandTitle.style.lineHeight = '1.3';
+
+			const description = document.createElement('div');
+			description.textContent = step.description;
+			description.style.width = '100%';
+			description.style.color = '#999';
+			description.style.textAlign = 'left';
+			description.style.margin = '0';
+			description.style.marginTop = '0.25rem';
+			description.style.marginBottom = '1.5rem';
+			description.style.fontSize = '0.97rem';
+			description.style.lineHeight = '1.5';
+
+
+			const commandBox = document.createElement('div');
+			commandBox.textContent = step.command;
+			commandBox.style.position = 'relative';
+			commandBox.style.width = '100%';
+			commandBox.style.backgroundColor = 'rgba(255, 255, 255, 0.05)';
+			commandBox.style.padding = '1.25rem 2rem';
+			commandBox.style.borderRadius = '6px';
+			commandBox.style.fontFamily = `'Ubuntu Mono', monospace`;
+			commandBox.style.fontSize = '0.9rem';
+			commandBox.style.lineHeight = '1.5';
+			commandBox.style.letterSpacing = '0.5px';
+			commandBox.style.color = '#999';
+			commandBox.style.whiteSpace = 'pre-wrap';
+			commandBox.style.wordBreak = 'break-all';
+			commandBox.style.userSelect = 'all';
+
+			// Create the label
+			const bashLabel = document.createElement('span');
+			bashLabel.textContent = step.commandBoxType ? step.commandBoxType : 'bash';
+			bashLabel.style.position = 'absolute';
+			bashLabel.style.top = '4px';
+			bashLabel.style.right = '4px';
+			bashLabel.style.background = '#2d2d2d';
+			bashLabel.style.color = '#eaeee2ff';
+			bashLabel.style.fontSize = '0.75rem';
+			bashLabel.style.fontFamily = `'Ubuntu Mono', 'JetBrains Mono', monospace`;
+			bashLabel.style.padding = '1.5px 6px';
+			bashLabel.style.borderRadius = '4px';
+
+			const copyBtn = document.createElement('span');
+			copyBtn.style.display = 'none';
+			copyBtn.className = 'codicon codicon-copy';
+			copyBtn.title = 'Copy to clipboard';
+			copyBtn.style.position = 'absolute';
+			copyBtn.style.cursor = 'pointer';
+			copyBtn.style.top = '50%';
+			copyBtn.style.right = '10px';
+			copyBtn.style.transform = 'translateY(-50%)';
+			copyBtn.style.background = '#bd8a8cff';
+			copyBtn.style.color = '#eaeee2ff';
+			copyBtn.style.fontSize = '0.75rem';
+			copyBtn.style.fontFamily = `'Ubuntu Mono', 'JetBrains Mono', monospace`;
+			copyBtn.style.padding = '13px 13px';
+			copyBtn.style.borderRadius = '4px';
+			copyBtn.onclick = async () => {
+				try {
+					const result = await window.vscode?.ipcRenderer?.invoke?.(
+						'vscode:copyCommandToClipboard',
+						step.command,
+					);
+					if (result) {
+						copyBtn.className = 'codicon codicon-check';
+						copyBtn.title = 'Copied!';
+						setTimeout(() => {
+							copyBtn.className = 'codicon codicon-copy';
+							copyBtn.title = 'Copy to clipboard';
+						}, 2000);
+					}
+					else {
+						copyBtn.className = 'codicon codicon-error';
+						copyBtn.title = 'Something went wrong';
+						setTimeout(() => {
+							copyBtn.className = 'codicon codicon-copy';
+							copyBtn.title = 'Copy to clipboard';
+						}, 2000);
+					}
+				} catch (err) {
+					console.error('Failed to copy command to clipboard:', err);
+					copyBtn.className = 'codicon codicon-error';
+					copyBtn.title = 'Something went wrong';
+					setTimeout(() => {
+						copyBtn.className = 'codicon codicon-copy';
+						copyBtn.title = 'Copy to clipboard';
+					}, 2000);
+				}
+			};
+			commandBox.appendChild(bashLabel);
+			commandBox.appendChild(copyBtn);
+			commandBox.addEventListener('mouseenter', () => {
+				console.log('hovered');
+				bashLabel.style.display = 'none';
+				copyBtn.style.display = '';
+			});
+			commandBox.addEventListener('mouseleave', () => {
+				console.log('blurred');
+				bashLabel.style.display = '';
+				copyBtn.style.display = 'none';
+			});
+			stepDiv.appendChild(commandTitle);
+			stepDiv.appendChild(description);
+			stepDiv.appendChild(commandBox);
+			mainDiv.appendChild(stepDiv);
+		});
+		modal.appendChild(mainDiv);
+
+	}
+
+	private getPythonVersion(odooVersion: string): Record<string, string> {
+		if (!this.hostOS) return {};
+		if (!Object.keys(this.pythonVersionMap[this.hostOS]).includes(odooVersion)) return {};
+		const versionKey = odooVersion as '18.0' | '17.0' | '16.0' | '15.0' | '14.0';
+		let version = this.pythonVersionMap[this.hostOS][versionKey] || [];
+		return version.reduce((acc, version) => {
+			acc[`Python ${version}`] = version;
+			return acc;
+		}, {} as Record<string, string>);
+
+	}
+
 }
+
+
 
 export const assistaSettingsOverlayService = new AssistaSettingsOverlayService();
 

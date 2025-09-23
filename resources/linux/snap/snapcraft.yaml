@@ -1,26 +1,24 @@
 name: @@NAME@@
-version: '2025.2.0.0'
-summary: Code editing. Redefined.
+version: '2025.2.0.6'
+summary: A dedicated IDE for Odoo development and beyond
 description: |
-  Visual Studio Code is a new choice of tool that combines the
-  simplicity of a code editor with what developers need for the core
-  edit-build-debug cycle.
+  Assista IDE is a modern development environment tailored for Odoo
+  developers. It combines a clean, intuitive interface with powerful
+  tools for module creation, debugging, and code management. Designed
+  to simplify the Odoo development workflow, Assista IDE helps you
+  build, test, and manage Odoo projects with ease and efficiency.
 
 architectures:
-  - build-on: amd64
-    run-on: @@ARCHITECTURE@@
-
+  - amd64
 grade: stable
 confinement: classic
-base: core20
+base: core22
 compression: lzo
 
 parts:
-  code:
+  cybrosys-assista:
     plugin: dump
     source: .
-    build-packages:
-      - patchelf
     stage-packages:
       - ca-certificates
       - libasound2
@@ -62,21 +60,7 @@ parts:
       - -usr/share/man
     override-build: |
       snapcraftctl build
-      patchelf --force-rpath --set-rpath '$ORIGIN/../../lib/x86_64-linux-gnu:$ORIGIN:/snap/core20/current/lib/x86_64-linux-gnu' $SNAPCRAFT_PART_INSTALL/usr/share/@@NAME@@/chrome_crashpad_handler
       chmod 0755 $SNAPCRAFT_PART_INSTALL/usr/share/@@NAME@@/chrome-sandbox
-  cleanup:
-    after:
-      - code
-    plugin: nil
-    build-snaps:
-      - core20
-    override-prime: |
-      set -eux
-      for snap in "core20"; do
-        cd "/snap/$snap/current" && find . -type f,l -exec rm -f "$SNAPCRAFT_PRIME/{}" \;
-      done
-      patchelf --print-rpath $SNAPCRAFT_PRIME/usr/share/@@NAME@@/chrome_crashpad_handler
-
 
 apps:
   @@NAME@@:

@@ -1,0 +1,419 @@
+:root {
+  /* --background: var(--vscode-panel-background, #1e1e1e); */
+  --foreground: var(--vscode-panel-foreground, #d4d4d4);
+  /* --card: var(--vscode-panel-background, #1e1e1e); */
+  --card-foreground: var(--vscode-panel-foreground, #d4d4d4);
+  --primary: var(--vscode-button-background);
+  --primary-foreground: var(--vscode-button-foreground);
+  --secondary: var(--vscode-button-secondaryBackground);
+  --secondary-foreground: var(--vscode-button-secondaryForeground);
+  --muted: var(--vscode-disabledForeground);
+  --muted-foreground: var(--vscode-descriptionForeground);
+  --accent: var(--vscode-list-hoverBackground);
+  --accent-foreground: var(--vscode-list-hoverForeground);
+  --destructive: var(--vscode-errorForeground);
+  --destructive-foreground: var(--vscode-button-foreground);
+  --border: var(--vscode-input-border, transparent);
+  --input: var(--vscode-input-background);
+  --ring: var(--vscode-focusBorder);
+  --radius: 0.5rem;
+  --font-display: var(--vscode-font-family);
+  --text-xs: calc(var(--vscode-font-size) * 0.85);
+  --text-sm: calc(var(--vscode-font-size) * 0.9);
+  --text-base: var(--vscode-font-size);
+  --text-lg: calc(var(--vscode-font-size) * 1.1);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-display, sans-serif);
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  background: var(--background);
+}
+
+.sidebar {
+  width: 48px;
+  background: var(--background);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding-top: 4px;
+  gap: 0;
+  /* border-right: 1px solid var(--border); */
+}
+
+.sidebar button {
+  border: none;
+  border-left: 2px solid transparent;
+  color: var(--foreground);
+  opacity: 0.7;
+  background: none;
+  height: 48px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 0;
+  font-size: 24px;
+  margin: 0;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.sidebar button:hover {
+  background: var(--accent);
+  color: var(--accent-foreground);
+  opacity: 1;
+}
+
+.sidebar button.active {
+  opacity: 1;
+  border-left: 2px solid var(--ring);
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.sidebar .codicon {
+  font-size: 20px;
+  line-height: 1;
+  display: block;
+}
+
+.content {
+  flex: 1;
+  padding: 0;
+  overflow: auto;
+  background: var(--background);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.form-section {
+  max-width: 500px;
+  margin: 32px 0 0 0;
+  /* Remove auto left/right margin, keep top margin */
+  background: var(--card);
+  /* border: 1px solid var(--border); */
+  border-radius: 8px;
+  padding: 28px 24px 24px 24px;
+  /* box-shadow: 0 1px 3px rgba(0,0,0,0.08); */
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  color: var(--card-foreground);
+  align-self: flex-start;
+  /* Align form to the left, next to sidebar */
+}
+
+.form-section h2 {
+  color: var(--foreground);
+  font-size: 16px;
+  font-weight: 500;
+  margin: 0 0 18px 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 0;
+}
+
+.form-section label {
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+
+.form-section input,
+.form-section select,
+.form-section textarea {
+  width: 100%;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--foreground);
+  font-family: var(--font-display, 'Segoe UI', system-ui, sans-serif);
+  font-size: 13px;
+  padding: 8px 10px;
+  box-sizing: border-box;
+  transition: border-color 0.2s ease;
+}
+
+.form-section input:focus,
+.form-section select:focus,
+.form-section textarea:focus {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px var(--ring)33;
+}
+
+.form-section input::placeholder,
+.form-section textarea::placeholder {
+  color: var(--muted-foreground);
+}
+
+.form-section button {
+  background: var(--primary);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--primary-foreground);
+  font-family: var(--font-display, 'Segoe UI', system-ui, sans-serif);
+  font-size: 13px;
+  font-weight: 500;
+  transition: all 0.2s ease;
+  min-width: 80px;
+  margin-left: 0;
+  padding: 8px 16px;
+  cursor: pointer;
+}
+
+.form-section button:hover {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.form-section button:active {
+  transform: translateY(1px);
+}
+
+.form-section button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.form-section .button-group {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.form-section .button-secondary {
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.form-section .button-secondary:hover {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.form-description {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.form-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 0;
+}
+
+.checkbox-label-desc {
+  display: flex;
+  flex-direction: column;
+}
+
+.form-checkbox label {
+  margin-bottom: 0;
+}
+
+.form-checkbox input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.form-grid-full {
+  grid-column: 1 / -1;
+}
+
+.input-with-button {
+  display: flex;
+  align-items: center;
+  position: relative;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding-right: 4px;
+}
+
+.input-with-button input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  border-radius: 0;
+}
+
+.browse-button {
+  background: var(--secondary);
+  border: none;
+  color: var(--secondary-foreground);
+  padding: 6px 4px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s ease;
+  min-width: 24px !important;
+  width: 24px;
+  height: 28px;
+  box-sizing: border-box;
+  border-radius: 2px;
+}
+
+.browse-button:hover {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.browse-button .codicon {
+  font-size: 14px;
+}
+
+.status-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 2px;
+  margin-top: 4px;
+}
+
+.status-indicator.success {
+  background: var(--vscode-testing-iconPassed, #4CAF50);
+  color: white;
+}
+
+.status-indicator.error {
+  background: var(--vscode-errorForeground, #f44336);
+  color: white;
+}
+
+.status-indicator.warning {
+  background: var(--vscode-editorWarning-foreground, #ff9800);
+  color: white;
+}
+
+.venv-dropdown,
+.conf-dropdown {
+  position: absolute;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+  z-index: 1000;
+  max-height: 180px;
+  overflow-y: auto;
+  font-size: 13px;
+  color: var(--foreground);
+}
+
+.venv-dropdown div,
+.conf-dropdown div {
+  padding: 8px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+  transition: background-color 0.2s ease;
+}
+
+.venv-dropdown div:hover,
+.conf-dropdown div:hover {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.venv-dropdown div:last-child,
+.conf-dropdown div:last-child {
+  border-bottom: none;
+}
+
+.advanced-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+  cursor: pointer;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 500;
+  border-top: 1px solid var(--border);
+  margin-top: 16px;
+  transition: color 0.2s ease;
+}
+
+.advanced-toggle:hover {
+  color: var(--accent-foreground);
+}
+
+.advanced-toggle .codicon {
+  font-size: 16px;
+  transition: transform 0.2s ease;
+}
+
+.advanced-toggle.expanded .codicon {
+  transform: rotate(180deg);
+}
+
+.advanced-fields {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  margin-top: 0px;
+}
+
+@media (max-width: 600px) {
+  .form-section {
+    max-width: 100%;
+    margin: 0;
+    padding: 16px;
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .button-group {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .button-group button {
+    width: 100%;
+  }
+}

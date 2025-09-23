@@ -3,7 +3,7 @@
   "displayName": "Odoo Source Control",
   "description": "Complete Odoo development environment with source control and configuration",
   "publisher": "cybrosys-assista-ltd",
-  "version": "2.0.3",
+  "version": "2.0.6",
   "engines": {
     "vscode": "^1.80.0"
   },

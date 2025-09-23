@@ -151,21 +151,7 @@ export async function handlePullSource(params?: any) {
     console.log(`[Handle Pull Source] Starting with parameters:`, params);
     
     try {
-        // Use params from sidebar if provided, otherwise prompt
         let odooVersion = params?.odooVersion;
-        if (!odooVersion) {
-            odooVersion = await vscode.window.showInputBox({
-                prompt: 'Enter Odoo version (e.g., 17.0, 16.0, 15.0)',
-                placeHolder: '17.0',
-                validateInput: value => {
-                    return /^\d+\.\d+$/.test(value) ? null : 'Please enter a valid version number (e.g., 17.0)';
-                }
-            });
-        }
-        if (!odooVersion) {
-            return;
-        }
-        
         let targetPath = params?.targetDir;
         if (!targetPath) {
             const targetDir = await vscode.window.showOpenDialog({
@@ -181,8 +167,8 @@ export async function handlePullSource(params?: any) {
         }
         
         const versionPath = path.join(targetPath, odooVersion);
-        const createVenv = params?.createVenv !== false; // Default to true
-        const pythonVersion = params?.pythonVersion; // Get Python version for Odoo 17/18
+        const createVenv = params?.createVenv === true;
+        const pythonPath = params?.pythonPath; 
         const openInVscode = params?.openInVscode === true || params?.openInVscode === 'true';
         
         console.log(`[Handle Pull Source] Configuration:`);
@@ -190,7 +176,7 @@ export async function handlePullSource(params?: any) {
         console.log(`  - Target Path: ${targetPath}`);
         console.log(`  - Version Path: ${versionPath}`);
         console.log(`  - Create Venv: ${createVenv}`);
-        console.log(`  - Python Version: ${pythonVersion || 'not specified'}`);
+        console.log(`  - Python Path: ${pythonPath || 'not specified'}`);
         
         // Check if directory exists and is not empty
         if (fs.existsSync(versionPath)) {
@@ -228,15 +214,21 @@ export async function handlePullSource(params?: any) {
 
             // Step 2: Setup virtual environment if requested
             if (createVenv && pullSuccess) {
+            // if (createVenv) {
                 try {
                     progress.report({ increment: 50, message: 'Setting up virtual environment...' });
-                    venvPath = await setupVirtualEnvironment(
-                        odooVersion, 
-                        versionPath, 
+                    const result = await setupVirtualEnvironment(
+                        odooVersion,
+                        versionPath,
                         (message) => progress.report({ message }),
-                        pythonVersion
+                        pythonPath
                     );
-                    progress.report({ increment: 100, message: 'Setup completed successfully' });
+                    venvPath = result.venvPath;
+                    if (!result.wheelsInstalled) {
+                        progress.report({ increment: 100, message: 'Odoo cloned and plain virtual environment created (wheels skipped due to unsupported combination).' });
+                    } else {
+                        progress.report({ increment: 100, message: 'Setup completed successfully' });
+                    }
                 } catch (error) {
                     const errorMessage = error instanceof Error ? error.message : String(error);
                     vscode.window.showErrorMessage(`Failed to setup virtual environment: ${errorMessage}`);
@@ -268,6 +260,67 @@ export async function handlePullSource(params?: any) {
         vscode.window.showErrorMessage(`Error: ${error}`);
     }
 }
+export async function handleVenvOnly(params?: any) {
+    console.log(`[Handle Venv Only] Starting with parameters:`, params);
+
+    try {
+        const odooVersion = params?.odooVersion;
+        let targetPath = params?.targetDir;
+        const pythonPath = params?.pythonPath;
+
+        if (!targetPath) {
+            const targetDir = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: 'Select Target Directory'
+            });
+            if (!targetDir || targetDir.length === 0) {
+                return;
+            }
+            targetPath = targetDir[0].fsPath;
+        }
+
+        // venv will always be inside the target folder → targetPath/venv
+        const venvPath = path.join(targetPath, 'venv');
+
+        console.log(`[Handle Venv Only] Configuration:`);
+        console.log(`  - Odoo Version: ${odooVersion}`);
+        console.log(`  - Target Path: ${targetPath}`);
+        console.log(`  - Venv Path: ${venvPath}`);
+        console.log(`  - Python Path: ${pythonPath || 'not specified'}`);
+
+        await vscode.window.withProgress({
+            location: vscode.ProgressLocation.Notification,
+            title: `Setting up virtual environment for Odoo ${odooVersion}`,
+            cancellable: true
+        }, async (progress, token) => {
+            try {
+                progress.report({ message: 'Creating virtual environment...' });
+                const result = await setupVirtualEnvironment(
+                    odooVersion,
+                    targetPath,
+                    (message) => progress.report({ message }),
+                    pythonPath
+                );
+
+                if (!result.wheelsInstalled) {
+                    progress.report({ increment: 100, message: 'Virtual environment created (wheels skipped).' });
+                } else {
+                    progress.report({ increment: 100, message: 'Virtual environment setup completed successfully.' });
+                }
+
+                vscode.window.showInformationMessage(`Virtual environment created at ${venvPath}`);
+            } catch (error) {
+                const errorMessage = error instanceof Error ? error.message : String(error);
+                vscode.window.showErrorMessage(`Failed to setup virtual environment: ${errorMessage}`);
+                console.error('Virtual environment setup error:', error);
+            }
+        });
+    } catch (error) {
+        vscode.window.showErrorMessage(`Error: ${error}`);
+    }
+}
 
 export async function handleCreateConfig(context: vscode.ExtensionContext, params?: any) {
     try {
@@ -276,32 +329,18 @@ export async function handleCreateConfig(context: vscode.ExtensionContext, param
             // Overwrite the selected conf file
             configPath = params.updateConfPath;
         } else {
-            let targetPath = params?.targetDir;
-            if (!targetPath) {
-                const targetDir = await vscode.window.showOpenDialog({
-                    canSelectFiles: false,
-                    canSelectFolders: true,
-                    canSelectMany: false,
-                    openLabel: 'Select Config File Location'
-                });
-                if (!targetDir || targetDir.length === 0) {
-                    return;
-                }
-                targetPath = targetDir[0].fsPath;
+            const workspaceFolders = vscode.workspace.workspaceFolders;
+            if (!workspaceFolders || workspaceFolders.length === 0) {
+                vscode.window.showErrorMessage('No workspace folder is open.');
+                return;
             }
+            const targetPath = workspaceFolders[0].uri.fsPath;
             const confFileName = params?.confFileName || 'odoo.conf';
             configPath = path.join(targetPath, confFileName);
         }
-        // Use params or prompt for config values
-        const port = params?.port || await vscode.window.showInputBox({
-            prompt: 'Enter port number (default: 8069)',
-            placeHolder: '8069',
-            value: '8069',
-            validateInput: value => {
-                return /^\d+$/.test(value) ? null : 'Please enter a valid port number';
-            }
-        });
-        if (!port) return;
+        const xmlrpcPort = params?.xmlrpc_port || '';
+        const httpPort = params?.http_port || '';
+        const dbPort = params?.dbPort || '5432';
         const dbName = params?.dbName || '';
         const dbHost = params?.dbHost || '';
         const dbUser = params?.dbUser || '';
@@ -314,21 +353,23 @@ export async function handleCreateConfig(context: vscode.ExtensionContext, param
         const limitMemorySoft = params?.limitMemorySoft || '';
         const limitMemoryHard = params?.limitMemoryHard || '';
         const logLevel = params?.logLevel ? 'debug' : '';
-        // Build config lines, only add if value is not blank
-        let configLines = [];
+
+        // Build config lines
+        let configLines: string[] = [];
         configLines.push('[options]');
         configLines.push('; This is the password that allows database operations:');
         configLines.push('admin_passwd = admin');
         configLines.push('');
         configLines.push('; Database settings');
         if (dbHost) configLines.push(`db_host = ${dbHost}`);
-        configLines.push('db_port = 5432');
+        if (dbPort) configLines.push(`db_port = ${dbPort}`);
         if (dbUser) configLines.push(`db_user = ${dbUser}`);
         if (dbPassword) configLines.push(`db_password = ${dbPassword}`);
         if (dbName && dbName.trim()) configLines.push(`db_name = ${dbName}`);
         configLines.push('');
         configLines.push('; Server settings');
-        if (port) configLines.push(`xmlrpc_port = ${port}`);
+        if (xmlrpcPort) configLines.push(`xmlrpc_port = ${xmlrpcPort}`);
+        if (httpPort) configLines.push(`http_port = ${httpPort}`);
         if (addons) configLines.push(`addons_path = ${addons}`);
         configLines.push('');
         configLines.push('; Additional options');
@@ -345,7 +386,8 @@ export async function handleCreateConfig(context: vscode.ExtensionContext, param
         await fs.promises.writeFile(configPath, configContent);
         await context.globalState.update('odooSourceControl.configComplete', true);
         await context.globalState.update('odooSourceControl.hasConfig', true);
-        // Always open the config file in the editor after creation
+
+        // Open the config file after creation
         const document = await vscode.workspace.openTextDocument(configPath);
         await vscode.window.showTextDocument(document);
     } catch (error) {
